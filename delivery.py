@@ -31,13 +31,29 @@ class WhatsApp:
         self.progress = lambda stage: None
 
     def install_handlers(self):
-        # Only dismiss the informational release notes. Never accept arbitrary dialogs.
-        news = self.page.locator('[role="dialog"]').filter(
-            has_text=re.compile(r"What[’']s new on WhatsApp Web")
-        )
-        self.page.add_locator_handler(
-            news, lambda: news.locator('button[aria-label="Close"]').click()
-        )
+        # Only dismiss known informational popups. Never accept arbitrary dialogs.
+        for text, buttons in (
+            (
+                r"What[’']s new on WhatsApp Web|Welcome to WhatsApp Web|WhatsApp Web has a (new|fresh) look",
+                r"Close|Continue|Got it|OK",
+            ),
+            (
+                r"(Turn on|Enable|Allow)( desktop)? notifications|Get notified of new messages",
+                r"Close|Not now|Dismiss|No thanks|Maybe later",
+            ),
+        ):
+            button = self.page.get_by_role(
+                "button", name=re.compile(rf"^\s*({buttons})\s*$", re.IGNORECASE)
+            )
+            popup = (
+                self.page.locator('[role="dialog"]')
+                .filter(has_text=re.compile(text, re.IGNORECASE))
+                .filter(has=button)
+            )
+            self.page.add_locator_handler(
+                popup.first,
+                lambda found, button=button: found.locator(button).first.click(),
+            )
 
     def alive(self):
         try:
@@ -96,7 +112,10 @@ class WhatsApp:
     def check_number(self, expected):
         p = self.page
         p.locator('header [aria-label="New chat"]').first.click()
-        p.get_by_text("Message yourself", exact=True).click()
+        # An open self-chat repeats this text in its own header, so skip #main.
+        p.get_by_text("Message yourself", exact=True).and_(
+            p.locator(":not(#main *)")
+        ).click()
         p.locator('#main header [data-testid="you-label"]').wait_for()
         label = (
             p.locator(
@@ -466,13 +485,25 @@ class Queue:
             else:
                 if not self.linked and self.client and self.expected:
                     self._close()
+                if not isinstance(exc, ValueError):
+                    # First line only. Later lines can quote page content.
+                    reason = (str(exc).splitlines() or [""])[0]
+                    print(
+                        f"Stopped during {self.stage}: {type(exc).__name__} {reason}",
+                        flush=True,
+                    )
+                advice = (
+                    "Link WhatsApp again if asked, then retry."
+                    if os.getenv("SUPABASE_URL")
+                    else "Check the WhatsApp window."
+                )
                 self.note = (
                     "Stopped"
                     if self.cancel.is_set()
                     else (
                         str(exc)
                         if isinstance(exc, ValueError)
-                        else f"Stopped before sending during {self.stage.lower()} ({type(exc).__name__}). Check the WhatsApp window."
+                        else f"Stopped before sending during {self.stage.lower()} ({type(exc).__name__}). {advice}"
                     )
                 )
         finally:

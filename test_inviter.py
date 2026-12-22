@@ -294,6 +294,72 @@ def test_whatsapp_fixture():
         browser.close()
 
 
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+def test_sender_check_repeats():
+    # Linking leaves the self-chat open, and its header repeats "Message yourself".
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        page.set_default_timeout(2500)
+        page.set_content("""
+  <header><button aria-label="New chat" onclick="drawer.hidden=false">New</button></header>
+  <div id="drawer" hidden><div onclick="drawer.hidden=true;main.hidden=false">Message yourself</div></div>
+  <div id="main" hidden><header><span data-testid="conversation-info-header-chat-title">+1 202 555 0123</span>
+  <span data-testid="you-label">(You)</span><span>Message yourself</span></header>
+  <footer><div contenteditable=true aria-label="Type a message to +1 202 555 0123"></div></footer></div>""")
+        client = delivery.WhatsApp(None)
+        client.page = page
+        client.check_number("+12025550123")
+        client.check_number("+12025550123")
+        with pytest.raises(ValueError, match="does not match"):
+            client.check_number("+12025550124")
+        browser.close()
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+def test_popups():
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        for text, buttons, dismissed in [
+            ("What’s new on WhatsApp Web", ["Close"], "Close"),
+            ("WhatsApp Web has a new look", ["Continue"], "Continue"),
+            ("Turn on notifications", ["Turn on", "Not now"], "Not now"),
+            ("Delete this chat?", ["Delete", "Close"], None),
+        ]:
+            page = browser.new_page()
+            page.set_default_timeout(1500)
+            page.set_content(
+                "<button onclick=\"document.title+='target'\">Target</button>"
+                '<div role="dialog" style="position:fixed;inset:0;background:white">'
+                f"<h1>{text}</h1>"
+                + "".join(
+                    f"<button onclick=\"document.title+='{b},';"
+                    f'this.parentElement.remove()">{b}</button>'
+                    for b in buttons
+                )
+                + "</div>"
+            )
+            client = delivery.WhatsApp(None)
+            client.page = page
+            client.install_handlers()
+            target = page.get_by_text("Target", exact=True)
+            if dismissed:
+                target.click()
+                assert page.title() == dismissed + ",target"
+            else:
+                with pytest.raises(delivery.BrowserError):
+                    target.click()
+                assert page.title() == ""
+            page.close()
+        browser.close()
+
+
 def test_parallel_senders(tmp_path, monkeypatch):
     import threading
 
