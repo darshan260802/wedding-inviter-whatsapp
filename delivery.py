@@ -14,6 +14,7 @@ from datetime import date
 from pathlib import Path
 
 from playwright.sync_api import Error as BrowserError
+from playwright.sync_api import TimeoutError as BrowserTimeout
 from playwright.sync_api import sync_playwright
 
 
@@ -37,7 +38,7 @@ SNAPSHOT = """() => {
     attach: all('#main footer [aria-label="Attach"], #main footer [data-icon^="plus"], #main footer [data-icon="clip"]').map(e => {
       const r = e.getBoundingClientRect();
       const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-      return {...brief(e), covered: !(top && (e.contains(top) || top.contains(e))),
+      return {...brief(e), expanded: e.getAttribute('aria-expanded'), covered: !(top && (e.contains(top) || top.contains(e))),
         top: brief(top), topIn: brief(top && top.closest('[role=dialog],[data-testid],[role=menu]'))};
     }),
     footer: all('#main footer button, #main footer [role=button], #main footer [data-icon]').map(label),
@@ -45,6 +46,8 @@ SNAPSHOT = """() => {
       title: clean(all('h1,h2', e).map(h => h.innerText).join(' | ')),
       buttons: all('button,[role=button]', e).map(label)})),
     menu: all('[role=menu] [role=menuitem], [role=menu] li, [role=application] li, [data-testid^=mi-attach]').map(label),
+    floating: [...document.querySelectorAll('button,[role=button],[role=menuitem],li,span')].filter(
+      e => seen(e) && !e.closest('#main,#side,#pane-side,header,[data-testid^=drawer]')).slice(0, 25).map(label),
     documentText: [...document.querySelectorAll('span,div,button,li')].filter(
       e => !e.children.length && e.textContent.trim() === 'Document').map(seen),
     fileInputs: [...document.querySelectorAll('input[type=file]')].map(e => clean(e.accept)),
@@ -54,6 +57,7 @@ SNAPSHOT = """() => {
 
 class WhatsApp:
     url = "https://web.whatsapp.com/"
+    menu_wait = 4000
 
     def __init__(self, profile):
         self.profile = profile
@@ -210,6 +214,48 @@ class WhatsApp:
             raise ValueError("The phone number could not be verified in contact info.")
         return title
 
+    def attach(self, file):
+        """Open the attach menu and add the file. Nothing is sent here."""
+        p = self.page
+        button = p.locator(
+            '#main footer [aria-label="Attach"], #main footer [data-icon="plus-rounded"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]'
+        ).first
+        document = p.locator('input[type=file][accept="*"]')
+        choice = (
+            p.get_by_text("Document", exact=True)
+            .and_(
+                p.locator(
+                    ':not(#side *, [data-testid="msg-container"] *, .message-in *, .message-out *)'
+                )
+            )
+            .last
+        )
+        # While a chat loads, WhatsApp can ignore the click or close the menu again.
+        attempts = 5
+        for attempt in range(1, attempts + 1):
+            self.progress("Opening the Document menu")
+            if attempt % 2:
+                button.click()
+            else:
+                button.press("Enter")
+            self.progress("Choosing Document from the menu")
+            try:
+                document.or_(choice).first.wait_for(
+                    state="attached", timeout=self.menu_wait
+                )
+                if document.count() == 1:
+                    upload = document.set_input_files
+                else:
+                    with p.expect_file_chooser(timeout=self.menu_wait * 2) as chooser:
+                        choice.click(timeout=self.menu_wait)
+                    upload = chooser.value.set_files
+                break
+            except BrowserTimeout:
+                if attempt == attempts:
+                    raise
+        self.progress("Attaching the invitation PDF")
+        upload(file)
+
     def deliver(self, phone, payload, caption, filename, before_click):
         p = self.page
         self.progress("Opening the WhatsApp chat")
@@ -221,20 +267,9 @@ class WhatsApp:
         p.locator("#main footer").wait_for(timeout=60000)
         self.progress("Verifying the recipient")
         title = self.verify(phone)
-        self.progress("Opening the Document menu")
-        p.locator(
-            '#main footer [aria-label="Attach"], #main footer [data-icon="plus-rounded"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]'
-        ).first.click()
-        self.progress("Choosing Document from the menu")
-        document = p.locator('input[type=file][accept="*"]')
-        if document.count() == 1:
-            upload = document.set_input_files
-        else:
-            with p.expect_file_chooser() as chooser:
-                p.get_by_text("Document", exact=True).last.click()
-            upload = chooser.value.set_files
-        self.progress("Attaching the invitation PDF")
-        upload({"name": filename, "mimeType": "application/pdf", "buffer": payload})
+        self.attach(
+            {"name": filename, "mimeType": "application/pdf", "buffer": payload}
+        )
         p.get_by_text(filename, exact=False).last.wait_for()
         if caption:
             self.progress("Adding the document caption")

@@ -369,19 +369,63 @@ def test_snapshot():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chromium")
         page = browser.new_page()
-        page.set_content("""
+        page.set_content(
+            """
   <div id="main"><header>Priya Shah</header><p>Private message</p>
   <footer><button aria-label="Attach">+</button><div contenteditable aria-label="Type a message to Priya Shah">Draft</div></footer></div>
-  <div role="dialog" style="position:fixed;inset:0"><h1>Call 98765</h1><button>Not now</button></div>""")
+  <div role="dialog" style="position:fixed;inset:0"><h1>Call 98765</h1><button>Not now</button></div>
+  <header>"""
+            + "<span>nav</span>" * 20
+            + "</header><ul><li>File</li></ul>"
+        )
         client = delivery.WhatsApp(None)
         client.page = page
         text = client.snapshot()
         seen = json.loads(text)
         assert seen["attach"][0]["covered"]
         assert seen["attach"][0]["topIn"]["role"] == "dialog"
+        assert "File" in seen["floating"] and "nav" not in seen["floating"]
         assert seen["dialogs"][0]["buttons"] == ["Not now"]
         assert seen["dialogs"][0]["title"] == "Call #####"
         assert not any(x in text for x in ("Priya", "Private", "Draft", "98765"))
+        browser.close()
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+@pytest.mark.parametrize("problem", ["ignored", "closes", "never"])
+def test_attach_menu_retries(problem):
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        page.set_default_timeout(2500)
+        page.set_content(
+            """
+  <div id="main"><div data-testid="msg-container"><span>Document</span></div>
+  <footer><button aria-label="Attach">+</button></footer></div>
+  <script>let n=0; const problem="PROBLEM";
+  document.querySelector('button').onclick=()=>{
+    n++; document.querySelector('[role=menu]')?.remove();
+    if (problem=='never' || (problem=='ignored' && n==1)) return;
+    const m=document.createElement('div'); m.setAttribute('role','menu');
+    m.innerHTML='<label>Document<input hidden type=file></label>';
+    if (problem=='closes' && n==1) { m.style.visibility='hidden'; setTimeout(()=>m.remove(),50); }
+    document.body.append(m);
+  }</script>""".replace("PROBLEM", problem)
+        )
+        client = delivery.WhatsApp(None)
+        client.page = page
+        client.menu_wait = 400
+        file = {"name": "a.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-"}
+        if problem == "never":
+            with pytest.raises(delivery.BrowserError):
+                client.attach(file)
+        else:
+            client.attach(file)
+            name = page.locator("input").evaluate("e => e.files[0].name")
+            assert name == "a.pdf"
         browser.close()
 
 
