@@ -55,9 +55,20 @@ SNAPSHOT = """() => {
 }"""
 
 
+# Describes a contact panel without its text: section ids, and how many digits
+# each number-like line has.
+PANEL = r"""panel => ({
+  sections: [...new Set([...panel.querySelectorAll('[data-testid]')].map(e => e.dataset.testid.replace(/\d/g, '#')))].slice(0, 40),
+  numbers: [...panel.querySelectorAll('*')].filter(e => !e.children.length && /^[+\d\s().-]{7,}$/.test(e.textContent.trim()))
+    .map(e => ({digits: e.textContent.replace(/\D/g, '').length, section: e.closest('[data-testid]')?.dataset.testid.replace(/\d/g, '#')})),
+  lines: panel.innerText.split('\n').filter(x => x.trim()).length,
+})"""
+
+
 class WhatsApp:
     url = "https://web.whatsapp.com/"
     menu_wait = 4000
+    verify_wait = 10
 
     def __init__(self, profile):
         self.profile = profile
@@ -199,19 +210,26 @@ class WhatsApp:
         opener.click()
         panel = page.locator('[data-testid="drawer-right"]').last
         panel.wait_for(timeout=8000)
-        details = panel.locator(
-            '[data-testid="contact-info-header"],[data-testid*="contact-info-subtitle"]'
-        )
-        details.first.wait_for(timeout=5000)
-        verified = any(
-            same_number(line, phone)
-            for value in details.all_inner_texts()
-            for line in value.splitlines()
-        )
+        # Saved contacts show a name first, and the number can load later or sit
+        # lower in the panel. A whole line must equal the number to count.
+        deadline = time.monotonic() + self.verify_wait
+        while not (
+            verified := any(
+                same_number(line, phone) for line in panel.inner_text().splitlines()
+            )
+        ):
+            if time.monotonic() > deadline:
+                break
+            page.wait_for_timeout(300)
+        if not verified:
+            with suppress(Exception):
+                print("Contact info:", json.dumps(panel.evaluate(PANEL)), flush=True)
         page.keyboard.press("Escape")
         panel.wait_for(state="hidden", timeout=4000)
         if not verified:
-            raise ValueError("The phone number could not be verified in contact info.")
+            raise ValueError(
+                "Nothing was sent. The phone number could not be verified in contact info."
+            )
         return title
 
     def attach(self, file):
@@ -256,7 +274,8 @@ class WhatsApp:
         self.progress("Attaching the invitation PDF")
         upload(file)
 
-    def deliver(self, phone, payload, caption, filename, before_click):
+    def open_chat(self, phone):
+        """Open the chat by number, so the guest need not be a saved contact."""
         p = self.page
         self.progress("Opening the WhatsApp chat")
         p.goto(
@@ -264,9 +283,23 @@ class WhatsApp:
             wait_until="domcontentloaded",
             timeout=60000,
         )
-        p.locator("#main footer").wait_for(timeout=60000)
+        missing = p.locator('[role="dialog"]').filter(
+            has_text=re.compile(
+                r"shared via url is invalid|(isn[’']t|is not|not) (on|registered on) WhatsApp",
+                re.IGNORECASE,
+            )
+        )
+        p.locator("#main footer").or_(missing).first.wait_for(timeout=60000)
+        if missing.count():
+            raise ValueError(
+                f"Nothing was sent. {phone} isn’t on WhatsApp. Check the number or remove this guest."
+            )
         self.progress("Verifying the recipient")
-        title = self.verify(phone)
+        return self.verify(phone)
+
+    def deliver(self, phone, payload, caption, filename, before_click):
+        p = self.page
+        title = self.open_chat(phone)
         self.attach(
             {"name": filename, "mimeType": "application/pdf", "buffer": payload}
         )

@@ -257,6 +257,7 @@ def test_whatsapp_fixture():
         client.page = page
         client.install_handlers()
         client.url = "https://fixture.invalid/"
+        client.verify_wait = 0.5
         page.route(
             "**/*",
             lambda route: route.fulfill(
@@ -461,6 +462,88 @@ def test_uncertain_send_is_logged(tmp_path, monkeypatch, capsys):
     assert "Waiting for WhatsApp confirmation: TimeoutError" in log
     assert 'Message: [["msg-time"]]' in log and "On screen: {" in log
     assert "Priya" not in log
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+@pytest.mark.parametrize("case", ["slow", "elsewhere", "wrong"])
+def test_verify_saved_contact(case, capsys):
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        page.set_default_timeout(2500)
+        page.set_content(
+            """
+  <div id="main"><header><button data-testid="conversation-info-header-button">
+  <span data-testid="conversation-info-header-chat-title">Priya</span></button></header>
+  <p>+1 202 555 0124</p>
+  <footer><div contenteditable aria-label="Type a message to Priya"></div></footer></div>
+  <aside hidden data-testid="drawer-right"><div data-testid="contact-info-header">Priya</div><p id="more"></p></aside>
+  <script>const d=document, panel=d.querySelector('aside');
+  d.querySelector('button').onclick=()=>{ panel.hidden=false;
+    setTimeout(()=>{ d.querySelector('CASE'=='slow' ? 'aside div' : '#more').innerHTML =
+      '<b>Priya</b><br><span>+1 202 555 0123</span>' }, 'CASE'=='slow' ? 700 : 0); };
+  d.onkeydown=e=>{ if(e.key=='Escape') panel.hidden=true };</script>""".replace(
+                "CASE", case
+            )
+        )
+        client = delivery.WhatsApp(None)
+        client.page = page
+        client.verify_wait = 1.5
+        if case == "wrong":
+            # The other number appears in the chat, which must not count.
+            with pytest.raises(ValueError, match="could not be verified"):
+                client.verify("+12025550124")
+            log = capsys.readouterr().out
+            assert '"digits": 11' in log and "contact-info-header" in log
+            assert "Priya" not in log and "0123" not in log
+        else:
+            assert client.verify("+12025550123") == "Priya"
+        assert page.locator("aside").is_hidden()
+        browser.close()
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+@pytest.mark.parametrize("case", ["number", "profile name", "not on WhatsApp"])
+def test_unsaved_contact(case):
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    title = "+1 202 555 0123" if case == "number" else "~Priya"
+    body = f"""<div id="main"><header><button data-testid="conversation-info-header-button"
+      onclick="document.querySelector('aside').hidden=false">
+      <span data-testid="conversation-info-header-chat-title">{title}</span></button></header>
+      <footer><div contenteditable aria-label="Type a message to {title}"></div></footer></div>
+      <aside hidden data-testid="drawer-right"><div>+1 202 555 0123</div><div>~Priya</div></aside>
+      <script>document.onkeydown=e=>{{if(e.key=='Escape')document.querySelector('aside').hidden=true}}</script>"""
+    if case == "not on WhatsApp":
+        body = """<div role="dialog">Starting chat</div><script>setTimeout(()=>{
+          document.querySelector('div').innerHTML=
+          'Phone number shared via url is invalid.<button>OK</button>'},300)</script>"""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        page.set_default_timeout(2500)
+        opened = []
+        page.route(
+            "**/*",
+            lambda route: (
+                opened.append(route.request.url),
+                route.fulfill(content_type="text/html", body=body),
+            ),
+        )
+        client = delivery.WhatsApp(None)
+        client.page = page
+        client.url = "https://fixture.invalid/"
+        if case == "not on WhatsApp":
+            with pytest.raises(ValueError, match="isn’t on WhatsApp"):
+                client.open_chat("+12025550123")
+        else:
+            assert client.open_chat("+12025550123") == title
+        assert opened[0].endswith("send?phone=12025550123")
+        browser.close()
 
 
 def test_parallel_senders(tmp_path, monkeypatch):
