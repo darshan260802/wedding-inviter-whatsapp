@@ -1,6 +1,7 @@
 """Single local dispatch worker. Never replay a send after the click boundary."""
 
 import base64
+import json
 import os
 import re
 import secrets
@@ -21,6 +22,34 @@ def same_number(text, phone):
     return bool(re.fullmatch(r"[+\d\s().-]+", text)) and re.sub(
         r"\D", "", text
     ) == phone.lstrip("+")
+
+
+# Describes the controls on screen after a failure. Reads WhatsApp's own labels
+# only, never messages, chat names or the composer. Digits are masked.
+SNAPSHOT = """() => {
+  const clean = x => (x || '').replace(/\\d/g, '#').trim().slice(0, 60);
+  const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const all = (q, root = document) => [...root.querySelectorAll(q)].filter(seen).slice(0, 12);
+  const brief = e => e && ({tag: e.tagName, role: e.getAttribute('role'),
+    testid: clean(e.dataset.testid), icon: clean(e.dataset.icon)});
+  const label = e => clean(e.getAttribute('aria-label') || e.dataset.icon || e.innerText);
+  return {
+    attach: all('#main footer [aria-label="Attach"], #main footer [data-icon^="plus"], #main footer [data-icon="clip"]').map(e => {
+      const r = e.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return {...brief(e), covered: !(top && (e.contains(top) || top.contains(e))),
+        top: brief(top), topIn: brief(top && top.closest('[role=dialog],[data-testid],[role=menu]'))};
+    }),
+    footer: all('#main footer button, #main footer [role=button], #main footer [data-icon]').map(label),
+    dialogs: all('[role=dialog]').map(e => ({...brief(e),
+      title: clean(all('h1,h2', e).map(h => h.innerText).join(' | ')),
+      buttons: all('button,[role=button]', e).map(label)})),
+    menu: all('[role=menu] [role=menuitem], [role=menu] li, [role=application] li, [data-testid^=mi-attach]').map(label),
+    documentText: [...document.querySelectorAll('span,div,button,li')].filter(
+      e => !e.children.length && e.textContent.trim() === 'Document').map(seen),
+    fileInputs: [...document.querySelectorAll('input[type=file]')].map(e => clean(e.accept)),
+  };
+}"""
 
 
 class WhatsApp:
@@ -60,6 +89,12 @@ class WhatsApp:
             return not self.page.is_closed() and self.page.evaluate("true")
         except BrowserError:
             return False
+
+    def snapshot(self):
+        try:
+            return json.dumps(self.page.evaluate(SNAPSHOT))
+        except BrowserError:
+            return "unavailable"
 
     def __enter__(self):
         os.environ.setdefault(
@@ -190,6 +225,7 @@ class WhatsApp:
         p.locator(
             '#main footer [aria-label="Attach"], #main footer [data-icon="plus-rounded"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]'
         ).first.click()
+        self.progress("Choosing Document from the menu")
         document = p.locator('input[type=file][accept="*"]')
         if document.count() == 1:
             upload = document.set_input_files
@@ -483,8 +519,6 @@ class Queue:
                 self.persist()
                 self.note = "Send uncertain. Check the WhatsApp chat before resolving."
             else:
-                if not self.linked and self.client and self.expected:
-                    self._close()
                 if not isinstance(exc, ValueError):
                     # First line only. Later lines can quote page content.
                     reason = (str(exc).splitlines() or [""])[0]
@@ -492,6 +526,10 @@ class Queue:
                         f"Stopped during {self.stage}: {type(exc).__name__} {reason}",
                         flush=True,
                     )
+                    if isinstance(self.client, WhatsApp):
+                        print("On screen:", self.client.snapshot(), flush=True)
+                if not self.linked and self.client and self.expected:
+                    self._close()
                 advice = (
                     "Link WhatsApp again if asked, then retry."
                     if os.getenv("SUPABASE_URL")
