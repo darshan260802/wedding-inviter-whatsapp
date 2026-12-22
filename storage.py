@@ -23,6 +23,9 @@ home.mkdir(parents=True, exist_ok=True, mode=0o700)
 if os.getenv("VERCEL") and not cloud:
     raise RuntimeError("Missing database configuration")
 if cloud:
+    store_function = os.environ.get("INVITER_STORE_FUNCTION", "inviter_store")
+    if not store_function.isidentifier():
+        raise RuntimeError("Invalid storage function name")
     secret = os.environ["INVITER_SECRET"]
     cipher = AESGCM(hashlib.sha256(("records/" + secret).encode()).digest())
     client = httpx.Client(
@@ -40,7 +43,7 @@ else:
 def rpc(op, key="", value=None, ttl=None):
     if cloud:
         res = client.post(
-            "/rest/v1/rpc/inviter_store",
+            f"/rest/v1/rpc/{store_function}",
             json={"token": secret, "op": op, "item": key, "payload": value, "ttl": ttl},
         )
         res.raise_for_status()

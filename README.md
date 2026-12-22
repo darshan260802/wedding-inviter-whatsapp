@@ -54,3 +54,7 @@ npm test
 ```
 
 Tests use synthetic data and a simulated chat. They cover cross-account denial, sender separation, parallel queues, duplicate prevention, uncertain delivery, captions, PDF rendering and per-guest review. Gujarati fonts include their licenses in fonts/. Review PyMuPDF licensing before redistribution or hosting.
+
+### Independent installations
+
+For another deployment on the same Supabase project, use a new private schema, a distinct RPC function name, and a new random secret. Change the schema and function names throughout the SQL template before applying it. Set `INVITER_STORE_FUNCTION` on that deployment to its RPC name. The default is `inviter_store`. Never point two active workers at the same records table. Separate installations share the database project's resource quotas.
