@@ -429,6 +429,40 @@ def test_attach_menu_retries(problem):
         browser.close()
 
 
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+def test_uncertain_send_is_logged(tmp_path, monkeypatch, capsys):
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+
+    class Stuck(delivery.WhatsApp):
+        def __enter__(self):
+            self.driver = sync_playwright().start()
+            self.browser = self.driver.chromium.launch(channel="chromium")
+            self.page = self.browser.new_page()
+            return self
+
+        def deliver(self, phone, payload, caption, filename, before_click):
+            self.page.set_content(
+                f"""<div id="main"><div data-testid="msg-container">{filename}
+                <p>{caption}</p><i data-icon="msg-time"></i></div></div>
+                <div contenteditable><span>{caption}</span></div>"""
+            )
+            before_click()
+            self.progress("Waiting for WhatsApp confirmation")
+            self.wait_for_confirmation(filename, timeout=300)
+
+    monkeypatch.setattr(delivery, "WhatsApp", Stuck)
+    q = delivery.Queue(tmp_path)
+    q.worker.submit(q.run, [("1", "Dear Priya", lambda: b"pdf")]).result(20)
+    q.close_window()
+    log = capsys.readouterr().out
+    assert q.state()["history"] == {"1": "uncertain"}
+    assert "Waiting for WhatsApp confirmation: TimeoutError" in log
+    assert 'Message: [["msg-time"]]' in log and "On screen: {" in log
+    assert "Priya" not in log
+
+
 def test_parallel_senders(tmp_path, monkeypatch):
     import threading
 

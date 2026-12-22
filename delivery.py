@@ -47,7 +47,7 @@ SNAPSHOT = """() => {
       buttons: all('button,[role=button]', e).map(label)})),
     menu: all('[role=menu] [role=menuitem], [role=menu] li, [role=application] li, [data-testid^=mi-attach]').map(label),
     floating: [...document.querySelectorAll('button,[role=button],[role=menuitem],li,span')].filter(
-      e => seen(e) && !e.closest('#main,#side,#pane-side,header,[data-testid^=drawer]')).slice(0, 25).map(label),
+      e => seen(e) && !e.closest('#main,#side,#pane-side,header,[data-testid^=drawer],[contenteditable]')).slice(0, 25).map(label),
     documentText: [...document.querySelectorAll('span,div,button,li')].filter(
       e => !e.children.length && e.textContent.trim() === 'Document').map(seen),
     fileInputs: [...document.querySelectorAll('input[type=file]')].map(e => clean(e.accept)),
@@ -302,20 +302,36 @@ class WhatsApp:
         ):
             raise ValueError("The chat or attachment changed.")
         before_click()
+        self.progress("Pressing Send")
         send.click(timeout=3000)
         self.progress("Waiting for WhatsApp confirmation")
         self.wait_for_confirmation(filename)
 
-    def wait_for_confirmation(self, filename, timeout=90000):
-        # Current WhatsApp pads the accessible status, e.g. " Read ".
-        # The unique PDF and receipt must belong to the same message.
-        bubble = self.page.locator(
+    def sent_bubble(self, filename):
+        return self.page.locator(
             '#main [data-testid="msg-container"], #main .message-out, #main [data-id^="true_"]'
         ).filter(has_text=filename)
-        bubble.locator(
+
+    def wait_for_confirmation(self, filename, timeout=300000):
+        # Allow for slow uploads of large PDFs from the hosted worker.
+        # Current WhatsApp pads the accessible status, e.g. " Read ".
+        # The unique PDF and receipt must belong to the same message.
+        self.sent_bubble(filename).locator(
             '[data-icon="msg-check"],[data-icon="msg-dblcheck"],'
             '[aria-label="Sent"],[aria-label="Delivered"],[aria-label="Read"],[aria-label=" Sent "],[aria-label=" Delivered "],[aria-label=" Read "]'
         ).first.wait_for(state="attached", timeout=timeout)
+
+    def receipt(self, filename):
+        """Icons on the sent message, such as a clock, for logs. Never its text."""
+        try:
+            return json.dumps(
+                self.sent_bubble(filename).evaluate_all(
+                    """found => found.map(e => [...e.querySelectorAll('[data-icon]')]
+                      .map(i => i.dataset.icon))"""
+                )
+            )
+        except BrowserError:
+            return "unavailable"
 
 
 class Queue:
@@ -442,6 +458,19 @@ class Queue:
             self.worker.submit(self._close).result(timeout=15)
             self.note = "WhatsApp window closed"
 
+    def _log(self, exc, filename=None):
+        # Only for diagnosis, so a failure here must never affect the queue.
+        with suppress(Exception):
+            # First line only. Later lines can quote page content.
+            reason = (str(exc).splitlines() or [""])[0]
+            print(
+                f"Stopped during {self.stage}: {type(exc).__name__} {reason}",
+                flush=True,
+            )
+            if filename:
+                print("Message:", self.client.receipt(filename), flush=True)
+            print("On screen:", self.client.snapshot(), flush=True)
+
     def run(self, jobs, immediate=False):
         clicked = False
         try:
@@ -553,16 +582,10 @@ class Queue:
                     db.commit()
                 self.persist()
                 self.note = "Send uncertain. Check the WhatsApp chat before resolving."
+                self._log(exc, filename)
             else:
                 if not isinstance(exc, ValueError):
-                    # First line only. Later lines can quote page content.
-                    reason = (str(exc).splitlines() or [""])[0]
-                    print(
-                        f"Stopped during {self.stage}: {type(exc).__name__} {reason}",
-                        flush=True,
-                    )
-                    if isinstance(self.client, WhatsApp):
-                        print("On screen:", self.client.snapshot(), flush=True)
+                    self._log(exc)
                 if not self.linked and self.client and self.expected:
                     self._close()
                 advice = (
