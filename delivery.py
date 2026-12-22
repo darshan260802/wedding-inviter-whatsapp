@@ -28,7 +28,7 @@ def same_number(text, phone):
 # Describes the controls on screen after a failure. Reads WhatsApp's own labels
 # only, never messages, chat names or the composer. Digits are masked.
 SNAPSHOT = """() => {
-  const clean = x => (x || '').replace(/\\d/g, '#').trim().slice(0, 60);
+  const clean = x => /\\.pdf/i.test(x) ? 'a PDF' : (x || '').replace(/\\d/g, '#').trim().slice(0, 60);
   const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const all = (q, root = document) => [...root.querySelectorAll(q)].filter(seen).slice(0, 12);
   const brief = e => e && ({tag: e.tagName, role: e.getAttribute('role'),
@@ -303,7 +303,7 @@ class WhatsApp:
         self.attach(
             {"name": filename, "mimeType": "application/pdf", "buffer": payload}
         )
-        p.get_by_text(filename, exact=False).last.wait_for()
+        self.attached(filename).wait_for()
         if caption:
             self.progress("Adding the document caption")
             editor = p.locator(
@@ -331,28 +331,61 @@ class WhatsApp:
         if (
             not title
             or self.identity() != title
-            or not p.get_by_text(filename, exact=False).last.is_visible()
+            or not self.attached(filename).is_visible()
         ):
             raise ValueError("The chat or attachment changed.")
+        earlier = self.sent_ids(filename)
         before_click()
         self.progress("Pressing Send")
         send.click(timeout=3000)
         self.progress("Waiting for WhatsApp confirmation")
-        self.wait_for_confirmation(filename)
+        self.wait_for_confirmation(filename, earlier)
+
+    def attached(self, filename):
+        # Earlier messages in the chat can hold a PDF with the same name.
+        return (
+            self.page.get_by_text(filename, exact=False)
+            .and_(
+                self.page.locator(
+                    ':not([data-testid="msg-container"], [data-testid="msg-container"] *, .message-in *, .message-out *)'
+                )
+            )
+            .last
+        )
 
     def sent_bubble(self, filename):
         return self.page.locator(
             '#main [data-testid="msg-container"], #main .message-out, #main [data-id^="true_"]'
         ).filter(has_text=filename)
 
-    def wait_for_confirmation(self, filename, timeout=300000):
+    def sent_ids(self, filename, confirmed=False):
+        """Ids of messages with this PDF. Nested or unnamed ones share an entry."""
+        return self.sent_bubble(filename).evaluate_all(
+            """(found, confirmed) => {
+              const ticks = '[data-icon="msg-check"],[data-icon="msg-dblcheck"]';
+              const done = e => e.querySelector(ticks) ||
+                [...e.querySelectorAll('[aria-label]')].some(x =>
+                  ['Sent', 'Delivered', 'Read'].includes(x.getAttribute('aria-label').trim()));
+              const outer = found.filter(e => !found.some(o => o !== e && o.contains(e)));
+              return outer.filter(e => !confirmed || done(e)).map(e =>
+                (e.closest('[data-id]') || e.querySelector('[data-id]'))?.dataset.id || '');
+            }""",
+            confirmed,
+        )
+
+    def wait_for_confirmation(self, filename, earlier=(), timeout=300000):
         # Allow for slow uploads of large PDFs from the hosted worker.
-        # Current WhatsApp pads the accessible status, e.g. " Read ".
-        # The unique PDF and receipt must belong to the same message.
-        self.sent_bubble(filename).locator(
-            '[data-icon="msg-check"],[data-icon="msg-dblcheck"],'
-            '[aria-label="Sent"],[aria-label="Delivered"],[aria-label="Read"],[aria-label=" Sent "],[aria-label=" Delivered "],[aria-label=" Read "]'
-        ).first.wait_for(state="attached", timeout=timeout)
+        # The PDF and receipt must belong to one message that is new since Send.
+        deadline = time.monotonic() + timeout / 1000
+        while True:
+            now = self.sent_ids(filename, confirmed=True)
+            if any(i and i not in earlier for i in now) or (
+                "" in now and len(now) > len(earlier)
+            ):
+                return
+            if time.monotonic() > deadline:
+                raise BrowserTimeout("No confirmation from WhatsApp.")
+            self.page.wait_for_timeout(300)
 
     def receipt(self, filename):
         """Icons on the sent message, such as a clock, for logs. Never its text."""
@@ -545,7 +578,7 @@ class Queue:
                         self.wake.clear()
                         if delay:
                             self.next_at = due
-                            self.pending = {p: caption for p, caption, _ in remaining}
+                            self.pending = {p: caption for p, caption, *_ in remaining}
                             self.wait_id = secrets.token_hex(16)
                             self.note = f"Waiting to prepare {remaining[0][0]}"
                     if delay:
@@ -564,9 +597,8 @@ class Queue:
                             ),
                             0,
                         )
-                        phone, caption, render = remaining.pop(index)
+                        phone, caption, render, filename = remaining.pop(index)
                     self._progress("Preparing the invitation PDF")
-                    filename = f"Invitation-{secrets.token_hex(4)}.pdf"
 
                     def reserve(phone=phone, filename=filename):
                         nonlocal clicked

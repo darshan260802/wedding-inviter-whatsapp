@@ -6,6 +6,7 @@ import tempfile
 from datetime import date
 from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import httpx
 import pymupdf
@@ -20,7 +21,7 @@ from guests import parse_table, phone_number
 
 os.environ["INVITER_HOME"] = tempfile.mkdtemp()
 import storage
-from dispatch import personalize, read_pdf
+from dispatch import file_name, personalize, read_pdf
 from main import app
 
 
@@ -39,6 +40,40 @@ def test_data():
         personalize("{{Missing}}", row)
     with pytest.raises(ValueError):
         parse_table(b"Name,Name\nA,B", False)
+
+
+def test_file_names():
+    row = {"Name": "શ્રી પટેલ", "Odd": "../A/B: C\n"}
+    assert (
+        file_name("Darshita_Pranshav_{{Name}}", row) == "Darshita_Pranshav_શ્રી પટેલ.pdf"
+    )
+    assert file_name("Invite.PDF", row) == "Invite.pdf"
+    assert file_name("", row) == file_name(" .. ", row) == "Invitation.pdf"
+    assert file_name("{{Odd}}", row) == "A B C.pdf"
+    assert len(file_name("x" * 100, row)) == 84
+    with pytest.raises(ValueError):
+        file_name("{{Missing}}", row)
+    c = TestClient(app, base_url="http://localhost", headers={"x-inviter": "1"})
+    c.post(
+        "/api/auth/signup", json={"username": "names", "password": "test-only-password"}
+    )
+    c.headers["x-sender"] = c.post(
+        "/api/senders", json={"label": "Mine", "phone": "+12025550123"}
+    ).json()["id"]
+    res = c.post(
+        "/api/render",
+        json={
+            "doc": "sample",
+            "boxes": [],
+            "rows": [{"Name": n} for n in ["Priya", "priya", "Raj"]],
+            "filename": "D_P_{{Name}}",
+        },
+    )
+    assert ZipFile(BytesIO(res.content)).namelist() == [
+        "D_P_Priya.pdf",
+        "D_P_priya (2).pdf",
+        "D_P_Raj.pdf",
+    ]
 
 
 def test_render():
@@ -197,7 +232,7 @@ def test_queue(tmp_path, monkeypatch):
     monkeypatch.setattr(delivery, "WhatsApp", Mock)
     waits = []
     monkeypatch.setattr(q.wake, "wait", lambda seconds: waits.append(seconds))
-    job = lambda phone: (phone, "Hi", lambda: b"pdf")
+    job = lambda phone: (phone, "Hi", lambda: b"pdf", "Invite.pdf")
     q.run([job("1"), job("2"), job("3")])
     assert q.state()["history"] == {"1": "sent", "2": "uncertain"}
     assert 479 <= waits[0] <= 600
@@ -455,7 +490,9 @@ def test_uncertain_send_is_logged(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(delivery, "WhatsApp", Stuck)
     q = delivery.Queue(tmp_path)
-    q.worker.submit(q.run, [("1", "Dear Priya", lambda: b"pdf")]).result(20)
+    q.worker.submit(
+        q.run, [("1", "Dear Priya", lambda: b"pdf", "Invite_Priya.pdf")]
+    ).result(20)
     q.close_window()
     log = capsys.readouterr().out
     assert q.state()["history"] == {"1": "uncertain"}
@@ -546,6 +583,36 @@ def test_unsaved_contact(case):
         browser.close()
 
 
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+@pytest.mark.parametrize("ids", [True, False])
+def test_confirmation_ignores_earlier_copy(ids):
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    row = lambda i, icon: (
+        f"<div {f'data-id=true_{i}' if ids else ''}><div data-testid=msg-container>"
+        f"Invite_Priya.pdf<i data-icon={icon}></i></div></div>"
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        client = delivery.WhatsApp(None)
+        client.page = page
+        name = "Invite_Priya.pdf"
+        old = row(1, "msg-dblcheck")
+        page.set_content(f"<div id=main>{old}</div>")
+        assert not client.attached(name).count()
+        earlier = client.sent_ids(name)
+        assert len(earlier) == 1
+        for body in (old, old + row(2, "msg-time")):
+            page.set_content(f"<div id=main>{body}</div>")
+            with pytest.raises(delivery.BrowserTimeout):
+                client.wait_for_confirmation(name, earlier, timeout=400)
+        page.set_content(f"<div id=main>{old + row(2, 'msg-check')}</div>")
+        client.wait_for_confirmation(name, earlier, timeout=400)
+        browser.close()
+
+
 def test_parallel_senders(tmp_path, monkeypatch):
     import threading
 
@@ -577,7 +644,7 @@ def test_parallel_senders(tmp_path, monkeypatch):
         home.mkdir()
         queue = delivery.Queue(home)
         queue.expected = name
-        queue.start([(name + "-guest", name, lambda: b"pdf")])
+        queue.start([(name + "-guest", name, lambda: b"pdf", "Invite.pdf")])
         queues.append(queue)
     for queue in queues:
         queue.worker.submit(lambda: None).result(timeout=10)

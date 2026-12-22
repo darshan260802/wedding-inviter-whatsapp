@@ -45,6 +45,17 @@ def personalize(message, row):
     return caption
 
 
+def file_name(template, row):
+    """Fill a PDF name such as Invitation_{{Name}} and drop unsafe characters."""
+    name = re.sub(r"\.pdf\s*$", "", template, flags=re.IGNORECASE)
+    name = personalize(name, row)
+    name = re.sub(
+        r'[\x00-\x1f\x7f/\\:*?"<>|\u200e\u200f\u202a-\u202e\u2066-\u2069]', " ", name
+    )
+    name = " ".join(name.split())[:80].strip(" .")
+    return (name or "Invitation") + ".pdf"
+
+
 def prepare(uid, b):
     data = read_pdf(uid, b["doc"])
     jobs = []
@@ -56,7 +67,8 @@ def prepare(uid, b):
         caption = personalize(b["message"], row)
         make = partial(build, data, boxes, row)
         make()
-        jobs.append((number, caption, make))
+        name = file_name(b.get("filename", ""), row)
+        jobs.append((number, caption, make, name))
     return jobs
 
 

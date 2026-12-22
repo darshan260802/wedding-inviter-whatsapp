@@ -53,6 +53,7 @@ type Draft = {
   phone: string;
   name: string;
   message: string;
+  filename?: string;
 };
 const basic: Box = {
   id: "first",
@@ -381,6 +382,8 @@ function App({
     list = useRef<HTMLInputElement>(null),
     canvas = useRef<HTMLDivElement>(null),
     text = useRef<HTMLTextAreaElement>(null),
+    fileField = useRef<HTMLInputElement>(null),
+    target = useRef<"message" | "filename">("message"),
     modal = useRef<HTMLDialogElement>(null);
   const row = rows[idx],
     keys = Object.keys(row),
@@ -393,8 +396,24 @@ function App({
       boxes: prev.boxes.map((b) => (b.id === id ? { ...b, ...v } : b)),
     }));
   const label = (i: number) => rows[i][name] || "Guest " + (i + 1);
-  const caption = (i: number) =>
-    message.replace(/{{([^{}]+)}}/g, (_, key) => rows[i][key] || "⚠ " + key);
+  const filename = draft.filename ?? "Invitation_{{" + name + "}}";
+  const fill = (template: string, i: number) =>
+    template.replace(/{{([^{}]+)}}/g, (_, key) => rows[i][key] || "⚠ " + key);
+  const caption = (i: number) => fill(message, i);
+  // Mirrors file_name in dispatch.py, which names the file that is sent.
+  const pdfName = (i: number) =>
+    (Array.from(
+      fill(filename.replace(/\.pdf\s*$/i, ""), i)
+        .replace(
+          /[\x00-\x1f\x7f/\\:*?"<>|\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+          " ",
+        )
+        .trim()
+        .replace(/\s+/g, " "),
+    )
+      .slice(0, 80)
+      .join("")
+      .replace(/^[ .]+|[ .]+$/g, "") || "Invitation") + ".pdf";
   const design = { doc, boxes, rows: [row] };
   useEffect(() => {
     if (draft === initial) return;
@@ -521,6 +540,10 @@ function App({
             "{{" + name + "}}",
             () => "{{" + n + "}}",
           ),
+          filename: filename.replaceAll(
+            "{{" + name + "}}",
+            () => "{{" + n + "}}",
+          ),
         });
       }
       tab(0);
@@ -564,13 +587,14 @@ function App({
   }
   function download(all = false) {
     run(all ? "Preparing downloads…" : "Generating PDF…", async () => {
-      const blob = await api("render", { ...design, rows: all ? rows : [row] });
+      const blob = await api("render", {
+        ...design,
+        filename,
+        rows: all ? rows : [row],
+      });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download =
-        all && rows.length > 1
-          ? "Invitations.zip"
-          : "Invitation-" + (idx + 1) + ".pdf";
+      a.download = all && rows.length > 1 ? "Invitations.zip" : pdfName(idx);
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 30000);
     });
@@ -611,6 +635,7 @@ function App({
           " (" +
           number +
           ")?\n\n" +
+          (queued ? "" : pdfName(i) + "\n\n") +
           body +
           "\n\n" +
           (queued
@@ -626,6 +651,7 @@ function App({
             ...design,
             rows: [rows[i]],
             message,
+            filename,
             phone,
             approved: true,
             immediate: true,
@@ -646,7 +672,7 @@ function App({
     if (
       !rows[i][name] ||
       boxes.some((b) => !rows[i][b.key]) ||
-      Array.from(message.matchAll(/{{([^{}]+)}}/g)).some(
+      Array.from((message + filename).matchAll(/{{([^{}]+)}}/g)).some(
         (m) => !Object.hasOwn(rows[i], m[1]) || !rows[i][m[1]],
       )
     )
@@ -920,7 +946,7 @@ function App({
               </h2>
               <p>
                 {step
-                  ? "Insert a column into your message."
+                  ? "Insert a column into your message or PDF name."
                   : "Drag a field onto the PDF or click to add it."}
               </p>
               {keys.map((k) => (
@@ -931,14 +957,16 @@ function App({
                   className="token wide"
                   onClick={() => {
                     if (!step) return add(k);
-                    const t = text.current!,
-                      start = t.selectionStart,
+                    const key = target.current,
+                      t = (key === "message" ? text : fileField).current!,
+                      value = key === "message" ? message : filename,
+                      start = t.selectionStart ?? value.length,
                       insert = "{{" + k + "}}";
                     patch({
-                      message:
-                        message.slice(0, start) +
+                      [key]:
+                        value.slice(0, start) +
                         insert +
-                        message.slice(t.selectionEnd),
+                        value.slice(t.selectionEnd ?? start),
                     });
                     requestAnimationFrame(() => {
                       t.focus();
@@ -1345,9 +1373,21 @@ function App({
                     value={message}
                     rows={9}
                     maxLength={1000}
+                    onFocus={() => (target.current = "message")}
                     onChange={(e) => patch({ message: e.target.value })}
                   />
                   <p>{caption(idx).length} / 1,000 characters</p>
+                  <label>
+                    PDF name
+                    <input
+                      ref={fileField}
+                      value={filename}
+                      maxLength={100}
+                      onFocus={() => (target.current = "filename")}
+                      onChange={(e) => patch({ filename: e.target.value })}
+                    />
+                  </label>
+                  <p>Guests see: {pdfName(idx)}</p>
                 </section>
               ) : (
                 <section>
@@ -1405,7 +1445,7 @@ function App({
                 <div className="bubble">
                   <button disabled={busy} onClick={() => download()}>
                     <FileText />
-                    Invitation.pdf
+                    {pdfName(idx)}
                     <Download />
                   </button>
                   {caption(idx)}
@@ -1427,6 +1467,7 @@ function App({
             <strong>
               {label(i)} · {phones[i]}
             </strong>
+            <p>{pdfName(i)}</p>
             <p>{caption(i)}</p>
           </div>
         ))}
@@ -1443,6 +1484,7 @@ function App({
                 ...design,
                 rows: batch.map((i) => rows[i]),
                 message,
+                filename,
                 phone,
                 approved: true,
               })

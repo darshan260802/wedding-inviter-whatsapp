@@ -79,6 +79,19 @@ test("design, import, preview and review without sending", async ({ page }) => {
   await page.getByText("Write message").click();
   await page.locator("textarea").fill("નમસ્તે {{Guest}}");
   await expect(page.locator(".bubble")).toContainText("નમસ્તે પ્રિયા");
+  const pdfName = page.getByLabel("PDF name");
+  await expect(pdfName).toHaveValue("Invitation_{{Guest}}");
+  await pdfName.fill("Darshita_Pranshav_");
+  await page.locator(".token").first().click();
+  await expect(pdfName).toHaveValue("Darshita_Pranshav_{{Guest}}");
+  await expect(page.locator(".bubble")).toContainText(
+    "Darshita_Pranshav_પ્રિયા.pdf",
+  );
+  await expect(page.locator("textarea")).toHaveValue("નમસ્તે {{Guest}}");
+  const one = page.waitForEvent("download");
+  await page.locator(".bubble button").click();
+  expect((await one).suggestedFilename()).toBe("Darshita_Pranshav_પ્રિયા.pdf");
+  await page.screenshot({ path: "test-results/message.png" });
   await page.locator("nav button").last().click();
   await expect(page.getByText("Duplicate")).toBeVisible();
   await expect(page.getByText("Invalid phone")).toBeVisible();
@@ -104,6 +117,7 @@ test("design, import, preview and review without sending", async ({ page }) => {
     .poll(() => payload)
     .toMatchObject({
       immediate: true,
+      filename: "Darshita_Pranshav_{{Guest}}",
       rows: [{ Guest: "Second", Mobile: "+12025550124" }],
     });
   await expect(page.getByText("Review 1 selected")).toBeVisible();

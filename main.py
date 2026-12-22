@@ -13,7 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import storage as db
 from accounts import authenticate, routes, sender
-from dispatch import dispatch, read_pdf
+from dispatch import dispatch, file_name, read_pdf
 from document import Box, build, dimensions
 from guests import parse_table, phone_number
 
@@ -139,6 +139,7 @@ class Design(BaseModel):
     doc: str
     boxes: list[Box] = Field(max_length=100)
     rows: list[dict[str, str]] = Field(min_length=1, max_length=2000)
+    filename: str = Field(default="", max_length=100)
 
 
 def download(req, data, mime):
@@ -180,12 +181,19 @@ def render(req: Request, design: Design, page: int | None = None):
                 "image/png" if page is not None else "application/pdf",
             )
         out = BytesIO()
+        used = set()
         with ZipFile(out, "w") as z:
             for i, row in enumerate(design.rows, 1):
                 if out.tell() > (40_000_000 if db.cloud else 150_000_000):
                     fail("Export fewer guests at a time.")
                 try:
-                    z.writestr(f"invitation-{i:04}.pdf", build(data, design.boxes, row))
+                    name = base = file_name(design.filename, row)
+                    copy = 1
+                    while name.casefold() in used:
+                        copy += 1
+                        name = f"{base[:-4]} ({copy}).pdf"
+                    used.add(name.casefold())
+                    z.writestr(name, build(data, design.boxes, row))
                 except ValueError as e:
                     fail(f"Guest {i} — {e}")
         return download(req, out.getvalue(), "application/zip")
