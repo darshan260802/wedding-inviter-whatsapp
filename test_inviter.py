@@ -1,3 +1,4 @@
+import base64
 import os
 import sqlite3
 import tempfile
@@ -5,6 +6,7 @@ from datetime import date
 from io import BytesIO
 from pathlib import Path
 
+import httpx
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +18,8 @@ from document import Box, build
 from guests import parse_table, phone_number
 
 os.environ["INVITER_HOME"] = tempfile.mkdtemp()
-from dispatch import personalize
+import storage
+from dispatch import personalize, read_pdf
 from main import app
 
 
@@ -120,6 +123,53 @@ def test_sender_access():
         == 200
     )
     assert a.get("/api/status").json()["today"] == 0
+
+
+def test_large_pdf(monkeypatch):
+    real = storage.rpc
+    limit = 6_000_000
+
+    def limited(op, key="", value=None, ttl=None):
+        if value and len(value) > limit:
+            req = httpx.Request("POST", "https://storage.test")
+            raise httpx.HTTPStatusError(
+                "too large", request=req, response=httpx.Response(500, request=req)
+            )
+        return real(op, key, value, ttl)
+
+    monkeypatch.setattr(storage, "rpc", limited)
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.embfile_add("padding", os.urandom(7_000_000))
+    data = doc.tobytes()
+    c = TestClient(app, base_url="http://localhost", headers={"x-inviter": "1"})
+    uid = c.post(
+        "/api/auth/signup",
+        json={"username": "large", "password": "test-only-password"},
+    ).json()["uid"]
+    c.headers["x-sender"] = c.post(
+        "/api/senders", json={"label": "Mine", "phone": "+12025550123"}
+    ).json()["id"]
+
+    def upload(transfer):
+        for part in range(3):
+            res = c.post(
+                f"/api/upload?transfer={transfer * 32}&part={part}&count=3",
+                content=data[part * 3_000_000 : (part + 1) * 3_000_000],
+            )
+            if res.status_code != 200:
+                break
+        return res
+
+    res = upload("a")
+    assert res.status_code == 200
+    assert read_pdf(uid, res.json()["doc"]) == data
+    # PDFs saved whole by earlier versions still open.
+    storage.put(f"pdf/{uid}/{'b' * 32}", base64.b64encode(b"%PDF-old").decode())
+    assert read_pdf(uid, "b" * 32) == b"%PDF-old"
+    limit = 1000
+    res = upload("c")
+    assert res.status_code == 503 and "Couldn't save" in res.json()["detail"]
 
 
 def test_queue(tmp_path, monkeypatch):

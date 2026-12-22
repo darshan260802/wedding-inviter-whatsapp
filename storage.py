@@ -46,6 +46,13 @@ def rpc(op, key="", value=None, ttl=None):
             f"/rest/v1/rpc/{store_function}",
             json={"token": secret, "op": op, "item": key, "payload": value, "ttl": ttl},
         )
+        if res.is_error:
+            try:
+                reason = res.json()
+                reason = f"{reason.get('code')} {reason.get('message')}"
+            except (ValueError, AttributeError):
+                reason = "no details"
+            print(f"Storage {op} failed: {res.status_code} {reason}", flush=True)
         res.raise_for_status()
         return res.json() if res.content else None
     with closing(sqlite3.connect(home / "app.db", timeout=10)) as db:
@@ -92,3 +99,27 @@ def get(key, default=None):
 
 def delete(key):
     rpc("delete", key)
+
+
+# Large files are split because Supabase rejects a single record of about 14 MB.
+CHUNK = 3_000_000
+
+
+def put_file(key, data):
+    starts = range(0, len(data), CHUNK)
+    for n, start in enumerate(starts):
+        put(f"{key}/{n}", base64.b64encode(data[start : start + CHUNK]).decode())
+    # Written last, so an interrupted save never looks complete.
+    put(key, {"parts": len(starts)})
+
+
+def get_file(key):
+    saved = get(key)
+    if not saved:
+        return None
+    if isinstance(saved, str):  # Files saved whole, before splitting was added.
+        return base64.b64decode(saved)
+    blocks = [get(f"{key}/{n}") for n in range(saved["parts"])]
+    if not all(blocks):
+        return None
+    return b"".join(base64.b64decode(b) for b in blocks)

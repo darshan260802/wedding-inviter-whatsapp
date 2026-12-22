@@ -1,4 +1,3 @@
-import base64
 import re
 import secrets
 import threading
@@ -25,10 +24,10 @@ def read_pdf(uid, doc):
         return (Path(__file__).parent / "sample.pdf").read_bytes()
     if not re.fullmatch("[0-9a-f]{32}", doc):
         raise HTTPException(422, "Invalid document")
-    value = db.get(f"pdf/{uid}/{doc}")
+    value = db.get_file(f"pdf/{uid}/{doc}")
     if not value:
         raise HTTPException(404, "Upload the invitation again.")
-    return base64.b64decode(value)
+    return value
 
 
 def personalize(message, row):

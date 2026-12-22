@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -67,7 +68,11 @@ def fail(reason):
     raise HTTPException(422, str(reason))
 
 
-CHUNK = 3_000_000
+CHUNK = db.CHUNK
+
+
+def unsaved():
+    raise HTTPException(503, "Couldn't save the PDF. Please try again.")
 
 
 @app.post("/api/upload")
@@ -83,7 +88,10 @@ async def upload(
             fail("Invalid upload part.")
         prefix = f"upload/{req.state.user['uid']}/{transfer}/"
         if part < count - 1:
-            db.put(prefix + str(part), base64.b64encode(data).decode(), 600)
+            try:
+                db.put(prefix + str(part), base64.b64encode(data).decode(), 600)
+            except httpx.HTTPError:
+                unsaved()
             return {"accepted": part}
         blocks = []
         for i in range(part):
@@ -100,7 +108,10 @@ async def upload(
     except Exception:  # noqa: BLE001 - present a stable error for malformed uploads
         fail("Choose a readable, unlocked PDF with up to 50 standard-size pages.")
     key = secrets.token_hex(16)
-    db.put("pdf/" + req.state.user["uid"] + "/" + key, base64.b64encode(data).decode())
+    try:
+        db.put_file("pdf/" + req.state.user["uid"] + "/" + key, data)
+    except httpx.HTTPError:
+        unsaved()
     return {"doc": key, "sizes": sizes}
 
 
