@@ -1,0 +1,53 @@
+import { test, expect } from "@playwright/test";
+test("design, import, preview and review without sending", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("img")).toBeVisible();
+  await page.screenshot({ path: "test-results/editor.png" });
+  await page.getByTitle("Next guest").click();
+  await page.getByText("Write message").click();
+  await expect(page.getByRole("img")).toBeVisible();
+  await page.getByRole("button", { name: "Design" }).click();
+  const input = page.locator("input[type=file]");
+  await input.nth(0).setInputFiles("sample.pdf");
+  await expect(page.getByText("Replace PDF")).toBeVisible();
+  await input
+    .nth(1)
+    .setInputFiles({
+      name: "test.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "Guest,Mobile\nપ્રિયા,+12025550123\nTest,+12025550123\nBad,123",
+      ),
+    });
+  await page.locator(".token").first().click();
+  const box = page.locator(".box");
+  const start = (await box.boundingBox())!;
+  await page.mouse.move(start.x + 5, start.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 5, start.y + 45);
+  await page.mouse.up();
+  expect((await box.boundingBox())!.y).toBeGreaterThan(start.y + 30);
+  await page.locator(".box b").hover();
+  await page.mouse.down();
+  await page.mouse.move(
+    start.x + start.width + 30,
+    start.y + start.height + 50,
+  );
+  await page.mouse.up();
+  expect((await box.boundingBox())!.width).toBeGreaterThan(start.width);
+  await page.reload();
+  await expect(box).toContainText("પ્રિયા");
+  const download = page.waitForEvent("download");
+  await page.getByText("Download all", { exact: false }).click();
+  expect((await download).suggestedFilename()).toContain(".zip");
+  await page.getByText("Write message").click();
+  await page.locator("textarea").fill("નમસ્તે {{Guest}}");
+  await expect(page.locator(".bubble")).toContainText("નમસ્તે પ્રિયા");
+  await page.locator("nav button").last().click();
+  await expect(page.getByText("Duplicate")).toBeVisible();
+  await expect(page.getByText("Invalid phone")).toBeVisible();
+  await page.getByText("Select next 15").click();
+  await page.getByText("Review 1 selected").click();
+  await expect(page.locator("dialog")).toContainText("નમસ્તે પ્રિયા");
+  await page.getByText("Cancel").click();
+});
