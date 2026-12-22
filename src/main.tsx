@@ -88,31 +88,31 @@ const sample: Draft = {
     "Dear {{Name}},\n\nWe would love to have you with us on our wedding day! Please find your invitation attached. 💌",
 };
 type Status = {
+  linked: boolean;
+  qr?: string;
   running: boolean;
+  window_open: boolean;
   note: string;
   next: number;
   history: Row;
+  waiting: Row;
+  wait_id: string | null;
   today: number;
 };
 const clamp = (x: number, max: number, min = 0) =>
   Math.max(min, Math.min(x, max));
-async function api(path: string, data?: unknown) {
+async function request(path: string, data?: unknown, sid = ""): Promise<any> {
   const file = data instanceof File;
-  const r = await fetch(
-    "/api/" + path,
-    data === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: {
-            "x-inviter": "1",
-            "content-type": file
-              ? "application/octet-stream"
-              : "application/json",
-          },
-          body: file ? data : JSON.stringify(data),
-        },
-  );
+  const r = await fetch("/api/" + path, {
+    method: data === undefined ? "GET" : "POST",
+    headers: {
+      "x-sender": sid,
+      "x-inviter": "1",
+      "content-type": file ? "application/octet-stream" : "application/json",
+    },
+    body: file ? data : JSON.stringify(data),
+  });
+  if (r.status === 401 && sid) location.reload();
   if (!r.ok) {
     const detail = (await r.json().catch(() => ({}))).detail;
     throw Error(
@@ -121,12 +121,206 @@ async function api(path: string, data?: unknown) {
         : "Check file size, field positions and input values.",
     );
   }
-  return path.startsWith("render") ? r.blob() : r.json();
+  if (path.startsWith("export/")) return r.blob();
+  if (!path.startsWith("render")) return r.json();
+  if (!r.headers.get("content-type")?.includes("application/json"))
+    return r.blob();
+  const { transfer, count, mime } = await r.json();
+  const parts: Blob[] = [];
+  for (let i = 0; i < count; i++)
+    parts.push(await request("export/" + transfer + "/" + i, undefined, sid));
+  return new Blob(parts, { type: mime });
 }
-function App() {
-  const [draft, set] = useState<Draft>(
-    () => JSON.parse(localStorage.getItem("draft") || "null") || sample,
+type Sender = { id: string; label: string; phone: string };
+type User = { username: string; senders: Sender[]; cloud: boolean };
+function Account() {
+  const [user, login] = useState<User | null>(),
+    [current, choose] = useState<Sender>(),
+    [error, fail] = useState(""),
+    [signup, mode] = useState(false),
+    [busy, block] = useState(false),
+    [initial, load] = useState<Draft>();
+  async function switchTo(sender?: Sender) {
+    choose(sender);
+    load(undefined);
+    fail("");
+    if (sender) {
+      block(true);
+      try {
+        load((await request("draft", undefined, sender.id)) || sample);
+      } catch (e) {
+        fail(String(e));
+        choose(undefined);
+      } finally {
+        block(false);
+      }
+    }
+  }
+  async function session() {
+    const account: User = await request("me");
+    login(account);
+    await switchTo(account.senders[0]);
+  }
+  useEffect(() => {
+    session().catch(() => login(null));
+  }, []);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    block(true);
+    fail("");
+    const values = Object.fromEntries(new FormData(e.currentTarget));
+    try {
+      if (!user) {
+        await request("auth/" + (signup ? "signup" : "login"), values);
+        await session();
+      } else {
+        const next: Sender = await request("senders", values);
+        login({ ...user, senders: [...user.senders, next] });
+        await switchTo(next);
+      }
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    } finally {
+      block(false);
+    }
+  }
+  async function logout() {
+    try {
+      await request("logout", {});
+      location.reload();
+    } catch {
+      fail("Sign out failed. Please reload.");
+    }
+  }
+  if (user === undefined || (current && !initial))
+    return <div className="access">Opening Inviter…</div>;
+  if (user && current && initial)
+    return (
+      <App key={current.id} {...{ user, current, switchTo, logout, initial }} />
+    );
+  return (
+    <div className="access">
+      <form key={user?.username || "login"} onSubmit={submit}>
+        <strong className="brand">
+          <Flower2 />
+          Inviter
+        </strong>
+        {user ? (
+          <>
+            <h1>Add a sender</h1>
+            <p>
+              Each WhatsApp number gets its own guest list, invitation and
+              queue. Only link numbers you have permission to use.
+            </p>
+            <label>
+              Sender label
+              <input
+                required
+                name="label"
+                placeholder="Dad · Relatives"
+                maxLength={48}
+              />
+            </label>
+            <label>
+              WhatsApp number
+              <input
+                name="phone"
+                type="tel"
+                required
+                placeholder="+91 98765 43210"
+              />
+            </label>
+            <p>Link this phone from the sender panel after adding it.</p>
+            <button disabled={busy} className="primary wide">
+              Add sender
+            </button>
+            {user.senders.length > 0 && (
+              <button
+                type="button"
+                className="wide"
+                onClick={() => switchTo(user.senders[0])}
+              >
+                Back to editor
+              </button>
+            )}
+            <button type="button" className="plain" onClick={logout}>
+              Sign out of {user.username}
+            </button>
+          </>
+        ) : (
+          <>
+            <h1>{signup ? "Create account" : "Sign in"}</h1>
+            <p>
+              {signup
+                ? "No email or verification code required. Save your password. There’s no email recovery."
+                : "Open your private invitations and guest lists."}
+            </p>
+            <label>
+              Username
+              <input
+                name="username"
+                autoComplete="username"
+                pattern={"[a-zA-Z0-9._\\-]{3,40}"}
+                title="3–40 letters, digits, dots, underscores or hyphens"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                name="password"
+                type="password"
+                minLength={10}
+                maxLength={128}
+                autoComplete={signup ? "new-password" : "current-password"}
+                placeholder="At least 10 characters"
+                required
+              />
+            </label>
+            <button className="primary wide" disabled={busy}>
+              {signup ? "Create account" : "Sign in"}
+            </button>
+            <button
+              type="button"
+              className="plain"
+              onClick={() => {
+                mode(!signup);
+                fail("");
+              }}
+            >
+              {signup
+                ? "Already registered? Sign in"
+                : "New here? Create account"}
+            </button>
+          </>
+        )}
+        {error && (
+          <p className="failure" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </div>
   );
+}
+function App({
+  user,
+  current,
+  switchTo,
+  logout,
+  initial,
+}: {
+  user: User;
+  current: Sender;
+  switchTo: (sender?: Sender) => void;
+  logout: () => void;
+  initial: Draft;
+}) {
+  const api = (path: string, data?: unknown) => request(path, data, current.id);
+  const [draft, set] = useState<Draft>(initial);
+  const [saved, record] = useState("Saved");
+  const saving = useRef(Promise.resolve());
+  const latest = useRef(initial);
   const { doc, rows, boxes, sizes, phone, name, message, example } = draft;
   const [idx, choose] = useState(0),
     [page, go] = useState(0),
@@ -160,20 +354,33 @@ function App() {
     message.replace(/{{([^{}]+)}}/g, (_, key) => rows[i][key] || "⚠ " + key);
   const design = { doc, boxes, rows: [row] };
   useEffect(() => {
-    try {
-      localStorage.setItem("draft", JSON.stringify(draft));
-    } catch {
-      warn("Browser storage full. Changes are not saved.");
-    }
+    if (draft === initial) return;
+    record("Saving…");
+    latest.current = draft;
+    const id = setTimeout(() => {
+      saving.current = saving.current
+        .then(() => api("draft", draft))
+        .then(() => {
+          if (latest.current === draft) record("Saved");
+        })
+        .catch(() => record("Save failed"));
+    }, 350);
+    return () => clearTimeout(id);
   }, [draft]);
   useEffect(() => {
     let active = true;
-    const refresh = () =>
-      api("status")
-        .then((s) => active && update(s))
-        .catch(() => active && update(undefined));
+    let id: number;
+    async function refresh() {
+      try {
+        const state = await api("status");
+        if (active) update(state);
+      } catch {
+        if (active) update(undefined);
+      }
+      if (active)
+        id = window.setTimeout(refresh, document.hidden ? 15000 : 2500);
+    }
     refresh();
-    const id = setInterval(refresh, 2500);
     return () => {
       active = false;
       clearInterval(id);
@@ -231,7 +438,17 @@ function App() {
     if (!file) return;
     run(async () => {
       if (isPDF) {
-        const result = await api("upload", file);
+        if (file.size > 25000000) throw Error("Choose a PDF up to 25 MB.");
+        let result;
+        const transfer = crypto.randomUUID().replaceAll("-", ""),
+          chunk = 3000000,
+          count = Math.max(1, Math.ceil(file.size / chunk));
+        for (let part = 0; part < count; part++) {
+          result = await api(
+            "upload?transfer=" + transfer + "&part=" + part + "&count=" + count,
+            new File([file.slice(part * chunk, (part + 1) * chunk)], file.name),
+          );
+        }
         patch({ ...result, title: file.name, boxes: [] });
         select("");
         go(0);
@@ -321,6 +538,46 @@ function App() {
         pick([]);
         modal.current?.close();
       }
+    });
+  }
+  function instant(i: number) {
+    const number = phones[i];
+    if (!number || !status) return;
+    const queued = status.running;
+    const body = queued ? status.waiting[number] : caption(i);
+    if (
+      !confirm(
+        "From " +
+          current.label +
+          " (" +
+          current.phone +
+          ")\nSend now to " +
+          label(i) +
+          " (" +
+          number +
+          ")?\n\n" +
+          body +
+          "\n\n" +
+          (queued
+            ? "Uses the approved PDF and caption. Other guests keep their scheduled wait."
+            : "Only this guest will receive the PDF. WhatsApp may restrict automated messaging."),
+      )
+    )
+      return;
+    run(async () => {
+      const result = queued
+        ? await api("expedite", { phone: number, wait_id: status.wait_id })
+        : await api("start", {
+            ...design,
+            rows: [rows[i]],
+            message,
+            phone,
+            approved: true,
+            immediate: true,
+          });
+      update(result);
+      pick((prev) => prev.filter((j) => j !== i));
+      choose(i);
     });
   }
   const limit = 15 - (status?.today || 0);
@@ -443,6 +700,59 @@ function App() {
           <button onClick={() => warn("")}>
             <X />
           </button>
+        </div>
+      )}
+      <div className="senderbar">
+        <select
+          aria-label="Active sender"
+          value={current.id}
+          disabled={busy || saved !== "Saved"}
+          onChange={(e) =>
+            switchTo(user.senders.find((s) => s.id === e.target.value))
+          }
+        >
+          {user.senders.map((s) => (
+            <option value={s.id} key={s.id}>
+              {s.label} · {s.phone}
+            </option>
+          ))}
+        </select>
+        <button disabled={busy || saved !== "Saved"} onClick={() => switchTo()}>
+          <Plus />
+          Add sender
+        </button>
+        <button
+          disabled={!status || status.running || busy}
+          onClick={() => action("link")}
+          className={status?.linked ? "active" : ""}
+        >
+          <ScanLine />
+          {status?.linked ? "Linked" : status?.qr ? "Scan QR" : "Link WhatsApp"}
+        </button>
+        <span title={status?.note}>
+          {status?.running || status?.note?.startsWith("Stopped")
+            ? status.note
+            : saved}
+        </span>
+        <button disabled={saved === "Saving…"} onClick={logout}>
+          Sign out · {user.username}
+        </button>
+      </div>
+      {status?.qr && (
+        <div className="qr">
+          <div>
+            <h2>Link {current.label}</h2>
+            <strong>{current.phone}</strong>
+            <p>
+              On this phone open WhatsApp → Linked devices → Link a device. Scan
+              below. This grants Inviter access to your WhatsApp account. Never
+              share this code.
+            </p>
+            <img src={status.qr} alt="WhatsApp linking QR code" />
+            <button className="wide" onClick={() => action("stop")}>
+              Cancel linking
+            </button>
+          </div>
         </div>
       )}
       <main className={step === 2 ? "review" : ""}>
@@ -580,20 +890,32 @@ function App() {
                 WhatsApp Web
               </h2>
               <p>
-                Link your phone in the browser window. Leave it untouched while
-                sending.
+                {status?.linked
+                  ? "Linked to " + current.phone
+                  : "Link " + current.phone + " by scanning the QR code here."}
               </p>
               <button
                 disabled={!status || status.running || busy}
                 onClick={() => action("link")}
               >
-                Link or check account
+                {status?.window_open
+                  ? "Check linked number"
+                  : "Link or check account"}
               </button>
+              {status?.window_open && (
+                <button
+                  className="wide"
+                  disabled={busy || status.running}
+                  onClick={() => action("close-window")}
+                >
+                  Close browser
+                </button>
+              )}
             </section>
           )}
           <footer>
             <ShieldCheck />
-            Saved on this device
+            {saved} · {current.label}
           </footer>
         </aside>
         {step < 2 ? (
@@ -746,6 +1068,31 @@ function App() {
                   <span>{phones[i] || r[phone]}</span>
                 </button>
                 <small>{reason(i) || "Ready"}</small>
+                {!reason(i) && (
+                  <button
+                    className="instant"
+                    aria-label={
+                      "From " +
+                      current.label +
+                      " (" +
+                      current.phone +
+                      ")\nSend now to " +
+                      label(i)
+                    }
+                    disabled={
+                      busy ||
+                      !status ||
+                      limit <= 0 ||
+                      (status.running
+                        ? !Object.hasOwn(status.waiting ?? {}, phones[i]!)
+                        : !status?.linked || doc === "sample" || !boxes.length)
+                    }
+                    onClick={() => instant(i)}
+                  >
+                    <Send />
+                    Send now
+                  </button>
+                )}
                 {reason(i) === "uncertain" && (
                   <button
                     onClick={() => {
@@ -922,7 +1269,8 @@ function App() {
                       : ""}
                   </p>
                   <p>
-                    {status?.today || 0} of 15 attempts today · 5–8 min apart
+                    {status?.today || 0} of 15 attempts today · 8–10 min apart
+                    in batches
                   </p>
                   {status?.running ? (
                     <button onClick={() => action("stop")}>Stop queue</button>
@@ -931,6 +1279,7 @@ function App() {
                       className="primary wide"
                       disabled={
                         !status ||
+                        !status.linked ||
                         !boxes.length ||
                         !batch.length ||
                         busy ||
@@ -943,10 +1292,13 @@ function App() {
                       Review {batch.length} selected
                     </button>
                   )}
-                  {(example || doc === "sample" || !boxes.length) && (
+                  {(example ||
+                    !status?.linked ||
+                    doc === "sample" ||
+                    !boxes.length) && (
                     <p>
-                      Upload your PDF and guest list and add a field to enable
-                      sending.
+                      Link WhatsApp, upload your PDF and guest list, and add a
+                      field to send.
                     </p>
                   )}
                 </section>
@@ -970,9 +1322,9 @@ function App() {
       <dialog ref={modal}>
         <h2>Send {batch.length} invitations?</h2>
         <p>
-          WhatsApp may ban accounts for automation. Keep this Mac awake and
-          leave the linked browser untouched. Stopping cannot recall a send
-          already in progress.
+          Sending from {current.label} ({current.phone}). WhatsApp may ban
+          accounts for automation. Stopping cannot recall a send already in
+          progress.
         </p>
         {batch.map((i) => (
           <div key={i} className="proof">
@@ -1005,4 +1357,4 @@ function App() {
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(<Account />);

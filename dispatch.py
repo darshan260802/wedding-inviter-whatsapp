@@ -1,0 +1,234 @@
+import base64
+import re
+import secrets
+import threading
+import time
+from contextlib import closing
+from datetime import date
+from functools import partial
+
+from fastapi import HTTPException
+
+import storage as db
+from delivery import Queue
+from document import Box, build
+from guests import phone_number
+
+queues = {}
+lock = threading.Lock()
+
+
+def read_pdf(uid, doc):
+    if doc == "sample":
+        from pathlib import Path
+
+        return (Path(__file__).parent / "sample.pdf").read_bytes()
+    if not re.fullmatch("[0-9a-f]{32}", doc):
+        raise HTTPException(422, "Invalid document")
+    value = db.get(f"pdf/{uid}/{doc}")
+    if not value:
+        raise HTTPException(404, "Upload the invitation again.")
+    return base64.b64decode(value)
+
+
+def personalize(message, row):
+    def replace(m):
+        key = m[1]
+        if not row.get(key, "").strip():
+            raise ValueError(f"Missing message field {key}.")
+        return row[key]
+
+    if re.search(r"[{}]", re.sub(r"\{\{([^{}]+)\}\}", "", message)):
+        raise ValueError("Use {{column}} for each field.")
+    caption = re.sub(r"\{\{([^{}]+)\}\}", replace, message)
+    if len(caption) > 1000:
+        raise ValueError("Shorten the caption to 1,000 characters.")
+    return caption
+
+
+def prepare(uid, b):
+    data = read_pdf(uid, b["doc"])
+    jobs = []
+    boxes = [Box(**v) for v in b["boxes"]]
+    for row in b["rows"]:
+        number = phone_number(row.get(b["phone"], ""), "IN")
+        if not number:
+            raise ValueError("Invalid number.")
+        caption = personalize(b["message"], row)
+        make = partial(build, data, boxes, row)
+        make()
+        jobs.append((number, caption, make))
+    return jobs
+
+
+def get_queue(sender):
+    sid = sender["id"]
+    with lock:
+        if sid not in queues:
+            path = db.home / sid
+            path.mkdir(exist_ok=True, mode=0o700)
+            q = Queue(path)
+            q.expected = sender["phone"]
+            if db.cloud:
+                with closing_db(q) as conn:
+                    saved = db.get("ledger/" + sid)
+                    if saved:
+                        conn.execute("delete from attempts")
+                        conn.executemany(
+                            "insert into attempts values(?,?,?,?,?)", saved
+                        )
+                        conn.execute(
+                            "update attempts set status='uncertain' where status='sending'"
+                        )
+                        conn.commit()
+                q.persist = partial(snapshot, q, sid)
+            queues[sid] = q
+        return queues[sid]
+
+
+def closing_db(q):
+    import sqlite3
+
+    return closing(sqlite3.connect(q.file))
+
+
+def snapshot(q, sid):
+    with closing_db(q) as conn:
+        db.put(
+            "ledger/" + sid,
+            conn.execute("select * from attempts order by rowid").fetchall(),
+        )
+
+
+def operate(sender, op, data):
+    q = get_queue(sender)
+    if op in ("link", "start"):
+        if op == "link" and q.client and not q.linked and not q.running:
+            q.close_window()
+        if (
+            not q.client
+            and db.cloud
+            and sum(x.running or x.client is not None for x in queues.values()) >= 3
+        ):
+            raise ValueError(
+                "All three browser slots are busy. Close idle windows or try again later."
+            )
+        if op == "start" and not q.linked:
+            raise ValueError("Link this WhatsApp number first.")
+        jobs = prepare(sender["owner"], data) if op == "start" else []
+        q.start(jobs, data.get("immediate", False))
+    elif op == "stop":
+        q.stop()
+    elif op == "close-window":
+        q.close_window()
+    elif op == "resolve":
+        q.resolve(data["phone"], data["sent"])
+    elif op == "expedite":
+        q.expedite(data["phone"], data["wait_id"])
+    return q.state()
+
+
+def cached(sid):
+    state = db.get(
+        "status/" + sid,
+        {
+            "running": False,
+            "window_open": False,
+            "linked": False,
+            "note": "Link WhatsApp to begin",
+            "today": 0,
+            "history": {},
+            "waiting": {},
+            "next": 0,
+        },
+    )
+
+    active = db.get("worker/alive")
+    if not active or state.get("instance") != active:
+        state.update(
+            running=False,
+            linked=False,
+            qr=None,
+            window_open=False,
+            next=0,
+            waiting={},
+            note="Worker offline" if not active else "Link WhatsApp to begin",
+        )
+        if state.get("instance"):
+            attempts = db.get("ledger/" + sid, [])
+            state["history"] = {
+                p: ("uncertain" if status == "sending" else status)
+                for p, _, _, status, _ in attempts
+            }
+            state["today"] = sum(
+                day == date.today().isoformat() for _, day, *_ in attempts
+            )
+    return state
+
+
+def dispatch(sender, op, data=None):
+    sid = sender["id"]
+    if not db.cloud:
+        try:
+            return operate(sender, op, data or {})
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    status = cached(sid)
+    if op == "status":
+        if not status["running"] and db.get("busy/" + sid):
+            status.update(running=True, note="Preparing request…")
+        return status
+    if not db.get("worker/alive"):
+        raise HTTPException(503, "Sender worker offline. Please try again later.")
+    if op == "start" and not status["linked"]:
+        raise HTTPException(409, "Please link this sender again.")
+    if op in ("start", "link") and status["running"]:
+        raise HTTPException(409, "Already running.")
+    if not db.put("busy/" + sid, 1, 45, True):
+        raise HTTPException(409, "Previous request still processing.")
+    db.put(
+        "cmd/" + secrets.token_hex(16), {"sid": sid, "op": op, "data": data or {}}, 40
+    )
+    return {**status, "running": True, "note": "Waiting for worker…"}
+
+
+def worker():
+    instance = secrets.token_hex(10)
+    last = {}
+    heartbeat = 0
+    while True:
+        try:
+            if time.time() - heartbeat > 10:
+                db.put("worker/alive", instance, 45)
+                heartbeat = time.time()
+            cmd = db.get("cmd")
+            if cmd:
+                sid = cmd["sid"]
+                try:
+                    operate(db.get("sender/" + sid), cmd["op"], cmd["data"])
+                except Exception as exc:  # noqa: BLE001 - isolate failed commands from other senders
+                    q = queues.get(sid)
+                    if q:
+                        q.note = (
+                            str(exc)
+                            if isinstance(exc, ValueError)
+                            else "Request failed. Check the file and retry."
+                        )
+                finally:
+                    last.pop(sid, None)
+                    db.delete("busy/" + sid)
+            for sid, q in list(queues.items()):
+                if q.client and not q.running and time.time() - q.last_use > 900:
+                    q.close_window()
+                state = {**q.state(), "instance": instance}
+                if state != last.get(sid):
+                    db.put("status/" + sid, state, 200 if state.get("qr") else None)
+                    last[sid] = state
+            time.sleep(1)
+        except Exception as exc:  # noqa: BLE001 - isolate failed commands from other senders
+            print("Worker error", type(exc).__name__, flush=True)
+            time.sleep(3)
+
+
+if __name__ == "__main__":
+    worker()

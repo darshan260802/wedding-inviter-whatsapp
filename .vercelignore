@@ -1,0 +1,15 @@
+.inviter*
+.env*
+.venv
+.npm-cache
+.uv-cache
+.ruff_cache
+.pytest_cache
+graft
+test-results
+*.csv
+*.xlsx
+*.db*
+*.zip
+*.pdf
+!sample.pdf

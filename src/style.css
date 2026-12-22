@@ -497,3 +497,112 @@ dialog::backdrop {
     display: none;
   }
 }
+.recipient .instant {
+  flex: none;
+  border: 1px solid #bdd8cb;
+  color: var(--g);
+  font-size: 13px;
+  padding: 7px 10px;
+  gap: 6px;
+}
+.recipient .instant svg {
+  width: 14px;
+}
+.recipient {
+  flex-wrap: wrap;
+}
+.recipient input + button {
+  flex: 1;
+  min-width: 100px;
+}
+.access,
+.qr {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(#ccd5cd 0.8px, transparent 0.9px) center/16px 16px,
+    #eff2ee;
+}
+.access form,
+.qr > div {
+  width: min(420px, 93vw);
+  padding: 34px;
+  background: white;
+  border: 1px solid var(--l);
+  border-radius: 16px;
+  box-shadow: 0 12px 36px #13261712;
+}
+.access h1,
+.brand {
+  font: 550 32px "Newsreader Variable";
+  letter-spacing: -1px;
+}
+.brand {
+  color: var(--g);
+  margin-bottom: 36px;
+}
+.brand svg {
+  width: 30px;
+  height: 30px;
+}
+.plain {
+  border: 0;
+  color: var(--g);
+  margin: 14px auto 0;
+}
+.failure {
+  color: #962c26;
+}
+.senderbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 22px;
+  background: #f8fbf9;
+  border-bottom: 1px solid var(--l);
+  font-size: 13px;
+}
+.senderbar span {
+  margin-left: auto;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.senderbar select {
+  max-width: 290px;
+}
+.senderbar button {
+  flex: none;
+}
+.qr {
+  position: fixed;
+  inset: 0;
+  background: #17261ec9;
+  z-index: 8;
+  overflow: auto;
+}
+.qr img {
+  display: block;
+  margin: 14px auto;
+  width: min(260px, 100%);
+  border: 12px solid white;
+}
+@media (min-width: 951px) {
+  main {
+    height: calc(100dvh - 132px);
+  }
+}
+@media (max-width: 800px) {
+  .senderbar {
+    flex-wrap: wrap;
+    padding: 8px;
+  }
+  .senderbar select {
+    width: 100%;
+  }
+  .senderbar span {
+    width: 100%;
+  }
+}

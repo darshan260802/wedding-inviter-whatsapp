@@ -1,19 +1,23 @@
 """Single local dispatch worker. Never replay a send after the click boundary."""
 
+import base64
 import os
 import re
 import secrets
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, suppress
 from datetime import date
 from pathlib import Path
 
+from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
 
 def same_number(text, phone):
+    text = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", text).strip()
     return bool(re.fullmatch(r"[+\d\s().-]+", text)) and re.sub(
         r"\D", "", text
     ) == phone.lstrip("+")
@@ -24,6 +28,22 @@ class WhatsApp:
 
     def __init__(self, profile):
         self.profile = profile
+        self.progress = lambda stage: None
+
+    def install_handlers(self):
+        # Only dismiss the informational release notes. Never accept arbitrary dialogs.
+        news = self.page.locator('[role="dialog"]').filter(
+            has_text=re.compile(r"What[’']s new on WhatsApp Web")
+        )
+        self.page.add_locator_handler(
+            news, lambda: news.locator('button[aria-label="Close"]').click()
+        )
+
+    def alive(self):
+        try:
+            return not self.page.is_closed() and self.page.evaluate("true")
+        except BrowserError:
+            return False
 
     def __enter__(self):
         os.environ.setdefault(
@@ -34,15 +54,16 @@ class WhatsApp:
         try:
             self.browser = self.driver.chromium.launch_persistent_context(
                 str(self.profile),
-                headless=False,
+                headless=os.getenv("INVITER_HEADLESS", "0") == "1",
                 channel="chromium",
                 locale="en-US",
                 accept_downloads=False,
             )
             self.page = self.browser.pages[0]
-            self.page.set_default_timeout(25000)
-            self.page.goto(self.url, wait_until="domcontentloaded")
-            self.page.locator("#pane-side").wait_for(timeout=180000)
+            self.page.set_default_timeout(12000)
+            self.install_handlers()
+            self.page.goto(self.url, wait_until="domcontentloaded", timeout=60000)
+
             return self
         except Exception:
             self.driver.stop()
@@ -54,33 +75,101 @@ class WhatsApp:
         finally:
             self.driver.stop()
 
+    def link(self, expected, report, cancel):
+        page = self.page
+        deadline = time.monotonic() + 180
+        try:
+            while not page.locator("#pane-side").is_visible():
+                if cancel.is_set() or time.monotonic() > deadline:
+                    raise ValueError("Link expired. Request another QR code.")
+                qr = page.locator(
+                    '[data-testid="link-device-qr-code"] canvas,canvas[aria-label*="QR" i]'
+                ).first
+                if qr.is_visible():
+                    image = qr.screenshot(timeout=4000)
+                    report("data:image/png;base64," + base64.b64encode(image).decode())
+                page.wait_for_timeout(1500)
+        finally:
+            report(None)
+        self.check_number(expected)
+
+    def check_number(self, expected):
+        p = self.page
+        p.locator('header [aria-label="New chat"]').first.click()
+        p.get_by_text("Message yourself", exact=True).click()
+        p.locator('#main header [data-testid="you-label"]').wait_for()
+        label = (
+            p.locator(
+                "#main footer [contenteditable=true][aria-label]"
+            ).first.get_attribute("aria-label")
+            or ""
+        )
+        if not same_number(
+            label.removeprefix("Type a message to "), expected
+        ) and not same_number(self.identity(), expected):
+            raise ValueError(
+                "The linked phone does not match this sender. Unlink the device on your phone, then link the correct number."
+            )
+
+    def identity(self):
+        header = self.page.locator("#main header")
+        name = header.locator(
+            '[data-testid="conversation-info-header-chat-title"]'
+        ).first
+        if not name.count():
+            name = header.locator("span[title]").first
+        return name.inner_text().strip()
+
     def verify(self, phone):
         page = self.page
-        header = page.locator("#main header")
-        header.wait_for()
-        if same_number(header.locator("span[title]").first.inner_text(), phone):
-            return
-        header.locator("span[title]").first.click()
-        panel = page.locator(
-            '[data-testid="drawer-right"],[data-animate-drawer="true"]'
-        ).last
+        page.locator("#main header").wait_for()
+        title = self.identity()
+        composer = page.locator("#main footer [contenteditable=true][aria-label]").first
+        if composer.count():
+            label = composer.get_attribute("aria-label") or ""
+            if label.startswith("Type a message to ") and same_number(
+                label.removeprefix("Type a message to "), phone
+            ):
+                return title
+        if same_number(title, phone):
+            return title
+        opener = page.locator(
+            '#main header [data-testid="conversation-info-header-button"]'
+        )
+        if not opener.count():
+            opener = page.locator("#main header span[title]").first
+        opener.click()
+        panel = page.locator('[data-testid="drawer-right"]').last
         panel.wait_for(timeout=8000)
-        if not any(
-            same_number(line, phone) for line in panel.inner_text().splitlines()
-        ):
-            raise ValueError("The phone number could not be verified in contact info.")
+        details = panel.locator(
+            '[data-testid="contact-info-header"],[data-testid*="contact-info-subtitle"]'
+        )
+        details.first.wait_for(timeout=5000)
+        verified = any(
+            same_number(line, phone)
+            for value in details.all_inner_texts()
+            for line in value.splitlines()
+        )
         page.keyboard.press("Escape")
         panel.wait_for(state="hidden", timeout=4000)
+        if not verified:
+            raise ValueError("The phone number could not be verified in contact info.")
+        return title
 
     def deliver(self, phone, payload, caption, filename, before_click):
         p = self.page
-        p.goto(self.url + "send?phone=" + phone[1:], wait_until="domcontentloaded")
+        self.progress("Opening the WhatsApp chat")
+        p.goto(
+            self.url + "send?phone=" + phone[1:],
+            wait_until="domcontentloaded",
+            timeout=60000,
+        )
         p.locator("#main footer").wait_for(timeout=60000)
-        self.verify(phone)
-        header = p.locator("#main header span[title]").first
-        title = header.get_attribute("title")
+        self.progress("Verifying the recipient")
+        title = self.verify(phone)
+        self.progress("Opening the Document menu")
         p.locator(
-            '#main footer [data-icon="plus-rounded"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]'
+            '#main footer [aria-label="Attach"], #main footer [data-icon="plus-rounded"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]'
         ).first.click()
         document = p.locator('input[type=file][accept="*"]')
         if document.count() == 1:
@@ -89,42 +178,75 @@ class WhatsApp:
             with p.expect_file_chooser() as chooser:
                 p.get_by_text("Document", exact=True).last.click()
             upload = chooser.value.set_files
+        self.progress("Attaching the invitation PDF")
         upload({"name": filename, "mimeType": "application/pdf", "buffer": payload})
         p.get_by_text(filename, exact=False).last.wait_for()
         if caption:
-            editor = (
-                p.locator("[contenteditable=true][role=textbox]:visible")
-                .filter(visible=True)
-                .last
+            self.progress("Adding the document caption")
+            editor = p.locator(
+                "[contenteditable=true]:visible:not(footer *,#side *,[role=searchbox])"
             )
-            editor.evaluate(
-                """el => {if(el.closest('footer,#side')) throw Error('Not a caption')}"""
-            )
+            editor.wait_for()
             editor.fill(caption)
             if editor.inner_text().strip() != caption.strip():
                 raise ValueError("Could not verify the document caption.")
+        self.send_preview(title, filename, before_click)
+
+    def send_preview(self, title, filename, before_click):
+        p = self.page
+        self.progress("Locating the single-document Send button")
+        # WhatsApp Web labels the attachment action "Send 1 selected".
+        # Match exactly one file and exclude the normal text composer.
         send = p.locator(
-            '[data-icon="send"]:visible,[data-icon="wds-ic-send-filled"]:visible'
+            '[aria-label="Send 1 selected"]:visible:not(footer *, #side *), '
+            '[aria-label="Send"]:visible:not(footer *, #side *)'
         )
-        send.wait_for()
-        send.evaluate(
-            "el => {if(el.closest('footer')) throw Error('Wrong Send button')}"
-        )
-        if not title or header.get_attribute("title") != title:
-            raise ValueError("The selected chat changed.")
+        send.wait_for(timeout=6000)
+        self.progress("Checking that the document Send button is clickable")
+        send.click(trial=True, timeout=5000)
+        self.progress("Rechecking the recipient and PDF")
+        if (
+            not title
+            or self.identity() != title
+            or not p.get_by_text(filename, exact=False).last.is_visible()
+        ):
+            raise ValueError("The chat or attachment changed.")
         before_click()
         send.click(timeout=3000)
-        bubble = p.locator("#main .message-out").filter(has_text=filename).last
+        self.progress("Waiting for WhatsApp confirmation")
+        self.wait_for_confirmation(filename)
+
+    def wait_for_confirmation(self, filename, timeout=90000):
+        # Current WhatsApp pads the accessible status, e.g. " Read ".
+        # The unique PDF and receipt must belong to the same message.
+        bubble = self.page.locator(
+            '#main [data-testid="msg-container"], #main .message-out, #main [data-id^="true_"]'
+        ).filter(has_text=filename)
         bubble.locator(
-            '[data-icon="msg-check"],[data-icon="msg-dblcheck"]'
-        ).first.wait_for(state="attached", timeout=90000)
+            '[data-icon="msg-check"],[data-icon="msg-dblcheck"],'
+            '[aria-label="Sent"],[aria-label="Delivered"],[aria-label="Read"],[aria-label=" Sent "],[aria-label=" Delivered "],[aria-label=" Read "]'
+        ).first.wait_for(state="attached", timeout=timeout)
 
 
 class Queue:
     def __init__(self, home: Path):
+        self.expected = None
+        self.linked = False
+        self.qr = None
+        self.last_use = time.time()
+        self.persist = lambda: None
         self.home = home
+        # Playwright sync objects must stay on their original thread.
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whatsapp")
+        self.resources = ExitStack()
+        self.client = None
+        self.stage = "Opening the WhatsApp browser"
         self.lock = threading.RLock()
         self.cancel = threading.Event()
+        self.wake = threading.Event()
+        self.pending = {}
+        self.priority = None
+        self.wait_id = None
         self.running = False
         self.note = "Ready"
         self.next_at = 0
@@ -143,8 +265,13 @@ class Queue:
             ).fetchall()
             return {
                 "running": self.running,
+                "window_open": self.client is not None,
+                "linked": self.linked,
+                "qr": self.qr,
                 "note": self.note,
                 "next": self.next_at,
+                "waiting": self.pending.copy(),
+                "wait_id": self.wait_id,
                 "history": {p: s for p, d, s in history},
                 "today": sum(d == date.today().isoformat() for p, d, s in history),
             }
@@ -165,7 +292,31 @@ class Queue:
                 )
             db.commit()
 
-    def start(self, jobs):
+        self.persist()
+
+    def stop(self):
+        with self.lock:
+            self.cancel.set()
+            self.wake.set()
+
+    def expedite(self, phone, wait_id):
+        with self.lock:
+            if (
+                not self.running
+                or self.cancel.is_set()
+                or not self.wait_id
+                or wait_id != self.wait_id
+                or phone not in self.pending
+            ):
+                raise ValueError("Queue changed. Check this guest’s status.")
+            self.priority = phone
+            self.pending = {}
+            self.wait_id = None
+            self.wake.set()
+
+    def start(self, jobs, immediate=False):
+        if immediate and len(jobs) != 1:
+            raise ValueError("Send now requires exactly one guest.")
         with self.lock:
             state = self.state()
             if self.running:
@@ -181,25 +332,88 @@ class Queue:
             self.cancel.clear()
             self.running = True
             self.note = "Scan the QR code if prompted. Leave the browser untouched."
-            threading.Thread(target=self.run, args=(jobs,), daemon=True).start()
+            self.worker.submit(self.run, jobs, immediate)
 
-    def run(self, jobs):
+    def _progress(self, stage):
+        self.stage = stage
+        self.note = stage + "…"
+
+    def _close(self):
+        self.client = None
+        self.linked = False
+        self.qr = None
+        with suppress(BrowserError):
+            self.resources.close()
+
+    def close_window(self):
+        with self.lock:
+            if self.running:
+                raise ValueError("Stop the queue first.")
+            self.worker.submit(self._close).result(timeout=15)
+            self.note = "WhatsApp window closed"
+
+    def run(self, jobs, immediate=False):
         clicked = False
         try:
-            with (
-                WhatsApp(self.home / "whatsapp") as client,
-                closing(sqlite3.connect(self.file)) as db,
-            ):
-                for phone, caption, render in jobs:
-                    previous = (
-                        db.execute("SELECT max(at) FROM attempts").fetchone()[0] or 0
+            self._progress("Opening WhatsApp Web and checking login")
+            if self.client is not None and not self.client.alive():
+                self._close()
+            if self.client is None:
+                self.client = self.resources.enter_context(
+                    WhatsApp(self.home / "whatsapp")
+                )
+            client = self.client
+            client.progress = self._progress
+            if self.expected:
+                self.linked = False
+                if not jobs:
+                    self._progress("Waiting for QR login and verifying the sender")
+                    client.link(
+                        self.expected, lambda qr: setattr(self, "qr", qr), self.cancel
                     )
-                    self.next_at = previous + 300 + secrets.randbelow(181)
-                    self.note = f"Waiting to prepare {phone}"
-                    if self.cancel.wait(max(0, self.next_at - time.time())):
-                        break
-                    self.next_at = 0
-                    self.note = f"Verifying {phone} and preparing the attachment"
+                else:
+                    self._progress("Checking sender number")
+                    client.check_number(self.expected)
+                self.linked = True
+            with closing(sqlite3.connect(self.file)) as db:
+                remaining = list(jobs)
+                while remaining:
+                    with self.lock:
+                        if self.cancel.is_set():
+                            break
+                        previous = (
+                            db.execute("SELECT max(at) FROM attempts").fetchone()[0]
+                            or 0
+                        )
+                        due = (
+                            0 if immediate else previous + 480 + secrets.randbelow(121)
+                        )
+                        delay = max(0, due - time.time())
+                        self.priority = None
+                        self.wake.clear()
+                        if delay:
+                            self.next_at = due
+                            self.pending = {p: caption for p, caption, _ in remaining}
+                            self.wait_id = secrets.token_hex(16)
+                            self.note = f"Waiting to prepare {remaining[0][0]}"
+                    if delay:
+                        self.wake.wait(delay)
+                    with self.lock:
+                        self.pending = {}
+                        self.wait_id = None
+                        self.next_at = 0
+                        if self.cancel.is_set():
+                            break
+                        index = next(
+                            (
+                                i
+                                for i, j in enumerate(remaining)
+                                if j[0] == self.priority
+                            ),
+                            0,
+                        )
+                        phone, caption, render = remaining.pop(index)
+                    self._progress("Preparing the invitation PDF")
                     filename = f"Invitation-{secrets.token_hex(4)}.pdf"
 
                     def reserve(phone=phone, filename=filename):
@@ -218,6 +432,7 @@ class Queue:
                                 ),
                             )
                             db.commit()
+                            self.persist()
                             clicked = True
 
                     client.deliver(phone, render(), caption, filename, reserve)
@@ -227,10 +442,17 @@ class Queue:
                     )
                     db.commit()
                     clicked = False
+                    self.persist()
                 self.note = (
                     "Stopped"
                     if self.cancel.is_set()
-                    else ("Batch complete" if jobs else "WhatsApp linked")
+                    else (
+                        "Invitation sent"
+                        if immediate
+                        else "Batch complete"
+                        if jobs
+                        else "WhatsApp linked"
+                    )
                 )
         except Exception as exc:  # noqa: BLE001 - persist uncertain delivery on any worker failure
             if clicked:
@@ -239,18 +461,22 @@ class Queue:
                         "UPDATE attempts SET status='uncertain' WHERE status='sending'"
                     )
                     db.commit()
+                self.persist()
                 self.note = "Send uncertain. Check the WhatsApp chat before resolving."
             else:
+                if not self.linked and self.client and self.expected:
+                    self._close()
                 self.note = (
                     "Stopped"
                     if self.cancel.is_set()
                     else (
                         str(exc)
                         if isinstance(exc, ValueError)
-                        else "Stopped before sending. Check QR login, browser installation and WhatsApp Web controls."
+                        else f"Stopped before sending during {self.stage.lower()} ({type(exc).__name__}). Check the WhatsApp window."
                     )
                 )
         finally:
             with self.lock:
+                self.last_use = time.time()
                 self.running = False
                 self.next_at = 0

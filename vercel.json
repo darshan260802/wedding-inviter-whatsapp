@@ -1,0 +1,30 @@
+{
+  "daemons": {
+    "sender": {
+      "root": ".",
+      "entrypoint": "Dockerfile",
+      "instances": {
+        "bom1": 1
+      },
+      "resources": {
+        "requests": {
+          "memory": "2Gi"
+        }
+      }
+    }
+  },
+  "regions": [
+    "bom1"
+  ],
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{fonts/**,sample.pdf}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    }
+  ]
+}

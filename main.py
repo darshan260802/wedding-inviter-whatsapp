@@ -1,25 +1,26 @@
-import os
+import base64
 import re
 import secrets
-from functools import partial
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from delivery import Queue
+import storage as db
+from accounts import authenticate, routes, sender
+from dispatch import dispatch, read_pdf
 from document import Box, build, dimensions
 from guests import parse_table, phone_number
 
 ROOT = Path(__file__).resolve().parent
-DATA = Path(os.getenv("INVITER_HOME", ROOT / ".inviter"))
-DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+app.include_router(routes)
+if not db.cloud:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
 
 @app.middleware("http")
@@ -31,6 +32,25 @@ async def guard(req: Request, call_next):
         return Response(status_code=403)
     if int(req.headers.get("content-length", 0)) > 26_000_000:
         return Response(status_code=413)
+    if req.url.path.startswith("/api/") and not req.url.path.startswith("/api/auth/"):
+        try:
+            user = authenticate(req)
+            req.state.user = user
+            if req.url.path not in ("/api/me", "/api/logout", "/api/senders"):
+                sid = req.headers.get("x-sender", "")
+                if not re.fullmatch("[0-9a-f]{32}", sid):
+                    raise HTTPException(403)
+                entry = db.get("sender/" + sid)
+                if not entry or entry["owner"] != user["uid"]:
+                    raise HTTPException(403)
+                req.state.sender = entry
+        except HTTPException as exc:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                {"detail": "Sign in or select one of your own senders."},
+                status_code=exc.status_code,
+            )
     res = await call_next(req)
     res.headers.update(
         {
@@ -47,17 +67,32 @@ def fail(reason):
     raise HTTPException(422, str(reason))
 
 
-def read_pdf(doc: str):
-    if doc == "sample":
-        return (ROOT / "sample.pdf").read_bytes()
-    if not re.fullmatch("[0-9a-f]{32}", doc) or not (DATA / doc).is_file():
-        fail("Upload the invitation again.")
-    return (DATA / doc).read_bytes()
+CHUNK = 3_000_000
 
 
 @app.post("/api/upload")
-async def upload(req: Request):
+async def upload(
+    req: Request,
+    transfer: str = Query("", pattern="^[a-f0-9]{0,32}$"),
+    part: int = Query(0, ge=0, le=8),
+    count: int = Query(1, ge=1, le=9),
+):
     data = await req.body()
+    if count > 1:
+        if len(transfer) != 32 or part >= count or len(data) > CHUNK:
+            fail("Invalid upload part.")
+        prefix = f"upload/{req.state.user['uid']}/{transfer}/"
+        if part < count - 1:
+            db.put(prefix + str(part), base64.b64encode(data).decode(), 600)
+            return {"accepted": part}
+        blocks = []
+        for i in range(part):
+            raw = db.get(prefix + str(i))
+            if not raw:
+                fail("Upload expired. Try again.")
+            blocks.append(base64.b64decode(raw))
+            db.delete(prefix + str(i))
+        data = b"".join(blocks) + data
     if len(data) > 25_000_000 or not data.startswith(b"%PDF-"):
         fail("Choose a PDF up to 25 MB.")
     try:
@@ -65,7 +100,7 @@ async def upload(req: Request):
     except Exception:  # noqa: BLE001 - present a stable error for malformed uploads
         fail("Choose a readable, unlocked PDF with up to 50 standard-size pages.")
     key = secrets.token_hex(16)
-    (DATA / key).write_bytes(data)
+    db.put("pdf/" + req.state.user["uid"] + "/" + key, base64.b64encode(data).decode())
     return {"doc": key, "sizes": sizes}
 
 
@@ -95,26 +130,54 @@ class Design(BaseModel):
     rows: list[dict[str, str]] = Field(min_length=1, max_length=2000)
 
 
+def download(req, data, mime):
+    if not db.cloud or len(data) <= CHUNK:
+        return Response(data, media_type=mime)
+    if len(data) > 40_000_000:
+        fail("Cloud export exceeds 40 MB. Export fewer guests at a time.")
+    transfer = secrets.token_hex(16)
+    for n, start in enumerate(range(0, len(data), CHUNK)):
+        db.put(
+            f"export/{req.state.user['uid']}/{transfer}/{n}",
+            base64.b64encode(data[start : start + CHUNK]).decode(),
+            600,
+        )
+    return {"transfer": transfer, "count": n + 1, "mime": mime}
+
+
+@app.get("/api/export/{transfer}/{part}")
+def part(req: Request, transfer: str, part: int):
+    if not re.fullmatch("[a-f0-9]{32}", transfer):
+        fail("Invalid download.")
+    key = f"export/{req.state.user['uid']}/{transfer}/{part}"
+    data = db.get(key)
+    if not data:
+        fail("Export expired. Try again.")
+    db.delete(key)
+    return Response(base64.b64decode(data), media_type="application/octet-stream")
+
+
 @app.post("/api/render")
-def render(design: Design, page: int | None = None):
-    data = read_pdf(design.doc)
+def render(req: Request, design: Design, page: int | None = None):
+    data = read_pdf(req.state.user["uid"], design.doc)
     try:
         if page is not None or len(design.rows) == 1:
             result = build(data, design.boxes, design.rows[0], page)
-            return Response(
+            return download(
+                req,
                 result,
-                media_type="image/png" if page is not None else "application/pdf",
+                "image/png" if page is not None else "application/pdf",
             )
         out = BytesIO()
         with ZipFile(out, "w") as z:
             for i, row in enumerate(design.rows, 1):
-                if out.tell() > 150_000_000:
-                    fail("Export fewer guests at a time (150 MB limit).")
+                if out.tell() > (40_000_000 if db.cloud else 150_000_000):
+                    fail("Export fewer guests at a time.")
                 try:
                     z.writestr(f"invitation-{i:04}.pdf", build(data, design.boxes, row))
                 except ValueError as e:
                     fail(f"Guest {i} — {e}")
-        return Response(out.getvalue(), media_type="application/zip")
+        return download(req, out.getvalue(), "application/zip")
     except ValueError as e:
         fail(e)
     except (IndexError, RuntimeError):
@@ -122,33 +185,33 @@ def render(design: Design, page: int | None = None):
 
 
 # delivery routes
-queue = Queue(DATA)
 
 
 class Batch(Design):
     phone: str
     message: str = Field(max_length=1000)
     approved: bool
+    immediate: bool = False
 
 
 @app.get("/api/status")
-def status():
-    return queue.state()
+def status(req: Request):
+    return dispatch(sender(req), "status")
 
 
 @app.post("/api/stop")
-def stop():
-    queue.cancel.set()
-    return queue.state()
+def stop(req: Request):
+    return dispatch(sender(req), "stop")
 
 
 @app.post("/api/link")
-def link():
-    try:
-        queue.start([])
-    except ValueError as e:
-        fail(e)
-    return queue.state()
+def link(req: Request):
+    return dispatch(sender(req), "link")
+
+
+@app.post("/api/close-window")
+def close_window(req: Request):
+    return dispatch(sender(req), "close-window")
 
 
 class Resolution(BaseModel):
@@ -157,31 +220,22 @@ class Resolution(BaseModel):
 
 
 @app.post("/api/resolve")
-def resolve(result: Resolution):
-    try:
-        queue.resolve(result.phone, result.sent)
-    except ValueError as e:
-        fail(e)
-    return queue.state()
+def resolve(req: Request, result: Resolution):
+    return dispatch(sender(req), "resolve", result.model_dump())
 
 
-def personalize(message, row):
-    def replace(m):
-        key = m[1]
-        if not row.get(key, "").strip():
-            raise ValueError(f"Missing message field {key}.")
-        return row[key]
+class Expedite(BaseModel):
+    phone: str
+    wait_id: str
 
-    if re.search(r"[{}]", re.sub(r"\{\{([^{}]+)\}\}", "", message)):
-        raise ValueError("Use {{column}} for each field.")
-    caption = re.sub(r"\{\{([^{}]+)\}\}", replace, message)
-    if len(caption) > 1000:
-        raise ValueError("Shorten the caption to 1,000 characters.")
-    return caption
+
+@app.post("/api/expedite")
+def expedite(req: Request, request: Expedite):
+    return dispatch(sender(req), "expedite", request.model_dump())
 
 
 @app.post("/api/start")
-def start(batch: Batch):
+def start(req: Request, batch: Batch):
     if (
         not batch.approved
         or not batch.boxes
@@ -189,22 +243,9 @@ def start(batch: Batch):
         or len(batch.rows) > 15
     ):
         fail("Approve up to 15 guests with your own PDF.")
-    data = read_pdf(batch.doc)
-    jobs = []
-    try:
-        for row in batch.rows:
-            number = phone_number(row.get(batch.phone, ""), "IN")
-            if not number:
-                fail("Invalid number.")
-            caption = personalize(batch.message, row)
-            make = partial(build, data, batch.boxes, row)
-            make()
-            jobs.append((number, caption, make))
-        queue.start(jobs)
-    except (ValueError, IndexError) as e:
-        fail(e)
-    return queue.state()
+    return dispatch(sender(req), "start", batch.model_dump())
 
 
-app.mount("/fonts", StaticFiles(directory=ROOT / "fonts"))
-app.mount("/", StaticFiles(directory=ROOT / "dist", html=True, check_dir=False))
+if not db.cloud:
+    app.mount("/fonts", StaticFiles(directory=ROOT / "fonts"))
+    app.mount("/", StaticFiles(directory=ROOT / "dist", html=True, check_dir=False))

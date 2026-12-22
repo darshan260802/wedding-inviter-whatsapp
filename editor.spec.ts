@@ -1,6 +1,25 @@
 import { test, expect } from "@playwright/test";
 test("design, import, preview and review without sending", async ({ page }) => {
+  await page.route("**/api/status", (r) =>
+    r.fulfill({
+      json: {
+        linked: true,
+        running: false,
+        history: {},
+        today: 0,
+        note: "Test",
+      },
+    }),
+  );
   await page.goto("/");
+  await page.getByText("New here?", { exact: false }).click();
+  await page.getByLabel("Username").fill("test" + Date.now());
+  await page.getByLabel("Password").fill("testonly1234");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByLabel("Sender label").fill("Friends");
+  await page.getByLabel("WhatsApp number").fill("+12025550120");
+  await page.getByRole("button", { name: "Add sender" }).click();
+
   await expect(page.getByRole("img")).toBeVisible();
   await page.screenshot({ path: "test-results/editor.png" });
   await page.getByTitle("Next guest").click();
@@ -10,15 +29,14 @@ test("design, import, preview and review without sending", async ({ page }) => {
   const input = page.locator("input[type=file]");
   await input.nth(0).setInputFiles("sample.pdf");
   await expect(page.getByText("Replace PDF")).toBeVisible();
-  await input
-    .nth(1)
-    .setInputFiles({
-      name: "test.csv",
-      mimeType: "text/csv",
-      buffer: Buffer.from(
-        "Guest,Mobile\nપ્રિયા,+12025550123\nTest,+12025550123\nBad,123",
-      ),
-    });
+  await input.nth(1).setInputFiles({
+    name: "test.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "Guest,Mobile\nપ્રિયા,+12025550123\nTest,+12025550123\nBad,123\nSecond,+12025550124",
+    ),
+  });
+  await expect(page.locator(".token").first()).toHaveText("Guest");
   await page.locator(".token").first().click();
   const box = page.locator(".box");
   const start = (await box.boundingBox())!;
@@ -35,6 +53,7 @@ test("design, import, preview and review without sending", async ({ page }) => {
   );
   await page.mouse.up();
   expect((await box.boundingBox())!.width).toBeGreaterThan(start.width);
+  await expect(page.locator(".senderbar span")).toHaveText("Saved");
   await page.reload();
   await expect(box).toContainText("પ્રિયા");
   const download = page.waitForEvent("download");
@@ -47,7 +66,28 @@ test("design, import, preview and review without sending", async ({ page }) => {
   await expect(page.getByText("Duplicate")).toBeVisible();
   await expect(page.getByText("Invalid phone")).toBeVisible();
   await page.getByText("Select next 15").click();
-  await page.getByText("Review 1 selected").click();
+  await page.getByText("Review 2 selected").click();
   await expect(page.locator("dialog")).toContainText("નમસ્તે પ્રિયા");
   await page.getByText("Cancel").click();
+  let payload;
+  await page.route("**/api/start", async (route) => {
+    payload = route.request().postDataJSON();
+    await route.fulfill({
+      json: {
+        running: false,
+        today: 1,
+        history: { "+12025550124": "sent" },
+        waiting: {},
+      },
+    });
+  });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Send now to Second" }).click();
+  await expect
+    .poll(() => payload)
+    .toMatchObject({
+      immediate: true,
+      rows: [{ Guest: "Second", Mobile: "+12025550124" }],
+    });
+  await expect(page.getByText("Review 1 selected")).toBeVisible();
 });

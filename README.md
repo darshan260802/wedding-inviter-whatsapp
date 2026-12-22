@@ -1,12 +1,30 @@
 # Inviter
 
-A single-user Mac trial for personalized wedding invitations. React and TypeScript run in the browser. FastAPI renders the PDFs and a single Python worker drives a dedicated Chromium profile. No external AI service or WhatsApp Business account is required.
+Create personalized wedding invitations from a PDF and a guest spreadsheet. Place and resize fields on any page, preview the final layout, and add a Gujarati or English WhatsApp caption. Each user can manage several senders.
 
-## Start
+## Set up a wedding
 
-Open `Start.command` from Finder, keep Terminal open, and visit http://127.0.0.1:8765. Use that same address and browser to return to your draft. The launcher uses macOS caffeinate to prevent idle sleep. Leave the lid open. Stop with Control-C after the queue stops.
+1. Choose **Create account**. Pick a username and a password of at least 10 characters. Signup is open, without email verification or email recovery. Keep the password in a password manager.
+2. Add your WhatsApp number and a short sender label. For example, use **Me · Friends**, **Dad · Relatives 1**, and **Mom · Relatives 2**. Include the country code for international numbers. Indian numbers default to +91.
+3. Choose **Link WhatsApp**. On the phone that owns this number, open WhatsApp → Linked devices → Link a device. Scan the QR on your own dashboard using a second screen. Only link a phone with the owner's permission. The app checks the sender through the self-chat before allowing a batch.
+4. Upload a trusted, unlocked PDF up to 25 MB and 50 pages. Import a UTF-8 CSV or the first worksheet of an XLSX up to 3 MB, 2,000 guests and 50 columns. Use unique headings and text-formatted phone numbers. Confirm the name and phone mappings.
+5. Drag a column to a page or click to insert it. Drag the lower-right handle to resize. Arrow keys nudge a focused field. A field fits one line. Review long names and Gujarati text in **Message** or a downloaded PDF. The design view approximates the final layout. The new text uses vector outlines. Existing content remains, so overlays are unsuitable for redaction.
+6. Write a caption such as `પ્રિય {{Name}}, આપને લગ્નમાં હાર્દિક આમંત્રણ છે.` Use exact column headings. **Download all** exports in spreadsheet order. Split large exports into smaller lists if they exceed 40 MB in the cloud or 150 MB locally.
+7. Test with a recipient you control first. Review the sender, recipients, document and caption. **Send now** skips the wait for just one guest. A batch waits 8–10 minutes between attempts, plus browser preparation time. The cap is 15 attempts per sender per day, including uncertain sends. Stop cannot recall an in-progress send.
+8. Switch senders at the top to import another list and approve its batch separately. The first sender continues while you switch. Drafts, documents, history and queues are separate. Duplicate checking applies within a sender. Check your lists for overlaps across senders.
+9. A sent entry indicates a WhatsApp check mark was observed. If an attempt is uncertain, check the chat before resolving it. Never clear an attempt unless you verified it was not sent. Pending approvals are discarded on worker restart. Re-link and approve remaining guests if necessary. No automatic next-day approvals.
 
-On a fresh checkout install uv and Node 24 with npm first, then run the following in the project directory. Repeat these commands when the dependencies or frontend change.
+## Account and hosting limits
+
+WhatsApp Web automation is unofficial. [WhatsApp warns that automated and bulk messaging can lead to restrictions](https://faq.whatsapp.com/361005896189245/?eea=0&locale=en_US). Timing and volume limits do not guarantee account safety. Use only for expected invitations. Browser controls can change. A manual option is to download the PDF and send it through your usual client.
+
+**Treat the QR as sensitive.** Linking grants the server a WhatsApp Web session with access to chats. Only use a deployment and operator you trust. Never share a pairing QR. Sign-out ends the web login, while approved work continues. Close browser releases the browser slot. To revoke access, unlink the device on the phone. The hosted worker closes idle browsers after 15 minutes. A new worker or deployment may require a fresh QR.
+
+The hosted worker allows up to three browser sessions across the entire deployment. Each user can configure up to six sender entries. Vercel Hobby's [daemon quotas](https://vercel.com/docs/daemons/limits) apply even while idle. At 2 GiB, a continuously running instance uses the 420 GB-hour allowance in roughly nine days. Active CPU and other service quotas can run out earlier. Monitor usage and scale the daemon to zero when finished. The app is a trial for personal use. Public signup can exhaust shared resources.
+
+## Local Mac setup
+
+Install uv and Node 24 first. From a fresh checkout run the following, repeating after source changes.
 
 ```sh
 uv sync --locked
@@ -16,29 +34,23 @@ PLAYWRIGHT_BROWSERS_PATH="$PWD/.inviter/browsers" .venv/bin/playwright install c
 ./Start.command
 ```
 
-## Trial checklist
+Visit http://127.0.0.1:8765 and keep the Mac awake for local sending. The local server uses one process. Account records and drafts live in SQLite in .inviter. Local PDFs and browser profiles are private files on this Mac. Old single-user trial data is not automatically assigned to a new account. Local accounts are independent of hosted accounts.
 
-1. Use a trusted unlocked PDF under 25 MB, up to 50 pages. Replacing it clears the fields. Use UTF-8 CSV or the first sheet of an XLSX under 3 MB. Include unique headings. Use plain text for phone numbers and names. Indian numbers default to +91. Include + and the country code for other countries. Up to 2,000 guests and 50 columns are supported.
-2. Confirm the name and phone mappings. Drag any column to a page, move it or use the lower right corner to resize it. Click a column to add a centered field. Arrow keys nudge focused fields. The design view approximates fit. Check the Message view and downloaded PDF for exact output, particularly the longest names. Each field holds one line. Names are shaped with HarfBuzz and drawn as vector outlines, so they do not require fonts on the recipient's device and cannot be selected as text. The original PDF is retained, including its existing content. Do not use overlays to redact information.
-3. Compose the document caption, for example `પ્રિય {{Name}}, આપને લગ્નમાં હાર્દિક આમંત્રણ છે.` The placeholders must match the column headings. Check different recipients. Export one PDF or a ZIP in spreadsheet order. Split large lists if the ZIP exceeds 150 MB.
-4. In Review & send, link your personal WhatsApp account by scanning the QR from Linked devices. The Chromium window closes after linking. Use English WhatsApp Web controls. Keep the dedicated profile private. Start by importing a one-row list for a number you control. Confirm the sender, PDF and caption before importing the real list. Only approve guests who expect your messages.
-5. Approve a selection of up to 15 guests. The first attempt can begin immediately. The worker waits 5–8 minutes after the last recorded attempt before preparing the next one. Loading and verification can take longer. The limit uses this Mac's calendar day and counts uncertain attempts too. Leave the browser untouched. Stop prevents subsequent clicks, but a click already underway cannot be recalled. Login and browser waits can take up to three minutes to finish.
-6. A sent entry indicates a WhatsApp check mark was observed, not delivery or reading. If the outcome is uncertain, inspect the chat before resolving it. Never clear a record unless you confirmed the PDF was not sent. Restarting discards pending approvals and preserves attempts. Re-select remaining guests. The ledger blocks repeated numbers across imports for this wedding.
+## Hosting architecture
 
-## Limits and privacy
+- React and TypeScript dashboard served by Vercel. Python FastAPI functions handle authentication, draft storage, PDF rendering, validation and queue requests.
+- Username/password login uses Argon2id and a revocable HTTP-only cookie. Server routes check sender ownership. Each sender gets its own browser profile and queue thread.
+- Supabase Postgres stores encrypted record values and timed commands. The worker checks the queue and publishes status and short-lived QR previews. The send ledger is saved before a click to guard against accidental replay. The original PDF and current draft stay in storage until removed by the operator. Browser profiles remain on the worker filesystem.
+- A single Vercel daemon runs Chromium with a virtual display. Do not increase the replica count. One daemon owns the active sessions. The service needs outbound access to WhatsApp Web and Supabase. Avoid deployments during active batches.
 
-[WhatsApp's guidance](https://faq.whatsapp.com/361005896189245/?eea=0&locale=en_US) warns that automated or bulk messages may result in bans. No known safe interval exists. Automation is unofficial and can break when WhatsApp Web changes. The worker stops on unverified chats, missing controls or missing confirmation. Saved contacts whose number cannot be read in contact info may need manual sending. For manual use, download each PDF and send through your usual WhatsApp client.
-
-Use one server process and one browser tab. This trial has no multi-user authentication. Keep it bound to loopback. The current draft and guests are in browser local storage. Uploaded PDFs, the unencrypted SQLite ledger and the sensitive Chromium session are under .inviter. Older uploads remain there. Secure this Mac and its backups. To retire the account, unlink the device from the phone, stop the app, clear site data and remove the private files after retaining any needed records. Removing history removes duplicate protection.
-
-Git is for source and lockfiles. Never commit guest files, session cookies, login QR codes, PDFs or the database. A hosted version would need a persistent worker, private storage, access controls, session management, and a remote login flow. A Git push alone cannot run this queue with the Mac off.
+For a new deployment generate a random 32-byte secret, encoded as hex. In a dedicated Supabase project apply schema.sql after replacing the __DIGEST__ marker with the SHA-256 hex digest of the exact secret string. Configure production-only Vercel secrets INVITER_SECRET, SUPABASE_URL and SUPABASE_KEY (publishable key). Back up the secret securely. Changing it without migrating the records makes existing encrypted data unreadable. Deploy the repository with the Vite preset using vercel.json. Check worker availability and test with synthetic data first. Never commit guest files, QR codes, login profiles, database dumps or environment files.
 
 ## Checks
 
 ```sh
 .venv/bin/ruff check *.py
 TEST_BROWSER=1 .venv/bin/python -m pytest -q
-PLAYWRIGHT_BROWSERS_PATH="$PWD/.inviter/browsers" npm test
+npm test
 ```
 
-The tests use synthetic data and a simulated chat. They do not verify authenticated WhatsApp delivery. Fonts are distributed with the licenses in fonts/. Review PyMuPDF's AGPL/commercial licensing before distributing or hosting.
+Tests use synthetic data and a simulated chat. They cover cross-account denial, sender separation, parallel queues, duplicate prevention, uncertain delivery, captions, PDF rendering and per-guest review. Gujarati fonts include their licenses in fonts/. Review PyMuPDF licensing before redistribution or hosting.

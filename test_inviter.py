@@ -16,7 +16,8 @@ from document import Box, build
 from guests import parse_table, phone_number
 
 os.environ["INVITER_HOME"] = tempfile.mkdtemp()
-from main import app, personalize
+from dispatch import personalize
+from main import app
 
 
 def test_data():
@@ -68,13 +69,57 @@ def test_render():
 def test_guard():
     with TestClient(app, base_url="http://localhost") as client:
         assert client.post("/api/link").status_code == 403
+        assert client.get("/api/status").status_code == 401
+
+
+def test_sender_access():
+    def account(name):
+        c = TestClient(app, base_url="http://localhost", headers={"x-inviter": "1"})
         assert (
-            client.post(
-                "/api/upload", content=b"bad", headers={"x-inviter": "1"}
+            c.post(
+                "/api/auth/signup",
+                json={"username": name, "password": "test-only-password"},
             ).status_code
-            == 422
+            == 200
         )
-        assert client.get("/api/status").json()["today"] == 0
+        return c
+
+    def add(c, label, number):
+        r = c.post("/api/senders", json={"label": label, "phone": number})
+        assert r.status_code == 200
+        c.headers["x-sender"] = r.json()["id"]
+        return r.json()["id"]
+
+    a = account("tester1")
+    b = account("tester2")
+    first = add(a, "Mine", "+12025550123")
+    assert a.post("/api/upload", content=b"bad").status_code == 422
+    doc = a.post("/api/upload", content=Path("sample.pdf").read_bytes()).json()["doc"]
+    assert a.post("/api/draft", json={"rows": ["guest"]}).status_code == 200
+    second = add(a, "Family", "+12025550124")
+    assert first != second and a.get("/api/draft").json() is None
+    b.headers["x-sender"] = first
+    for path in ["status", "draft"]:
+        assert b.get("/api/" + path).status_code == 403
+    for path in ["link", "start", "stop", "close-window", "resolve", "expedite"]:
+        assert b.post("/api/" + path, json={}).status_code == 403
+    add(b, "Mine", "+12025550123")
+    assert (
+        b.post("/api/render", json={"doc": doc, "rows": [{}], "boxes": []}).status_code
+        == 404
+    )
+    a.headers["x-sender"] = first
+    assert a.get("/api/draft").json() == {"rows": ["guest"]}
+    assert a.post("/api/logout").status_code == 200
+    assert a.get("/api/me").status_code == 401
+    assert (
+        a.post(
+            "/api/auth/login",
+            json={"username": "tester1", "password": "test-only-password"},
+        ).status_code
+        == 200
+    )
+    assert a.get("/api/status").json()["today"] == 0
 
 
 def test_queue(tmp_path, monkeypatch):
@@ -83,6 +128,9 @@ def test_queue(tmp_path, monkeypatch):
     class Mock:
         def __init__(self, profile):
             pass
+
+        def alive(self):
+            return True
 
         def __enter__(self):
             return self
@@ -97,16 +145,41 @@ def test_queue(tmp_path, monkeypatch):
 
     monkeypatch.setattr(delivery, "WhatsApp", Mock)
     waits = []
-    monkeypatch.setattr(q.cancel, "wait", lambda seconds: waits.append(seconds))
+    monkeypatch.setattr(q.wake, "wait", lambda seconds: waits.append(seconds))
     job = lambda phone: (phone, "Hi", lambda: b"pdf")
     q.run([job("1"), job("2"), job("3")])
     assert q.state()["history"] == {"1": "sent", "2": "uncertain"}
-    assert 299 <= waits[1] <= 480
+    assert 479 <= waits[0] <= 600
     with pytest.raises(ValueError):
         q.start([job("2")])
+    with pytest.raises(ValueError):
+        q.start([job("3"), job("4")], immediate=True)
+    waits.clear()
+    original = q.client
+    q.run([job("5")], immediate=True)
+    assert original is not None and q.client is original
+    assert not waits and q.state()["history"]["5"] == "sent"
     q.resolve("2", False)
     q.run([job("2")])
-    assert q.state()["today"] == 3
+    assert q.state()["today"] == 4
+    q.running = True
+
+    def prioritize(delay):
+        snapshot = q.state()
+        assert delay > 0
+        if "7" in snapshot["waiting"]:
+            q.expedite("7", snapshot["wait_id"])
+            with pytest.raises(ValueError):
+                q.expedite("6", snapshot["wait_id"])
+        else:
+            q.stop()
+
+    monkeypatch.setattr(q.wake, "wait", prioritize)
+    q.run([job("6"), job("7")])
+    assert q.state()["history"]["7"] == "sent"
+    assert "6" not in q.state()["history"]
+    q.close_window()
+    assert not q.state()["window_open"]
     with pytest.raises(ValueError):
         q.start([job("1")])
     with pytest.raises(ValueError):
@@ -131,17 +204,21 @@ def test_whatsapp_fixture():
         page.set_default_timeout(2500)
         client = delivery.WhatsApp(None)
         client.page = page
+        client.install_handlers()
         client.url = "https://fixture.invalid/"
         page.route(
             "**/*",
             lambda route: route.fulfill(
-                content_type="text/html",
+                content_type="text/html; charset=utf-8",
                 body="""
-  <div id="main"><header><span title="Guest">+1 202 555 0123</span></header>
-  <footer><button data-icon="plus">+</button></footer>
-  <input type=file accept="*" onchange="document.querySelector('p').textContent=this.files[0].name">
+  <dialog open role="dialog" style="position:fixed;inset:0;z-index:5;width:100%;height:100%">What’s new on WhatsApp Web<button aria-label="Close" onclick="this.parentElement.remove()">Close</button></dialog>
+  <div id="main"><header><button data-testid="conversation-info-header-button" onclick="document.querySelector('aside').hidden=false"><span data-testid="conversation-info-header-chat-title">Guest</span></button><span title="online">online</span></header>
+  <aside hidden data-testid="drawer-right"><div data-testid="contact-info-header">+1 202 555 0123</div></aside>
+  <script>document.onkeydown=e=>{if(e.key==='Escape')document.querySelector('aside').hidden=true}</script>
+  <footer><button aria-label="Attach" onclick="document.querySelector('label').hidden=false">+</button><div contenteditable=true role=textbox aria-label="Type a message to Guest"></div><button aria-label="Send" onclick="throw Error('Wrong composer')">Send</button></footer>
+  <label hidden>Document<input hidden type=file onchange="document.querySelector('p').textContent=this.files[0].name"></label>
   <p></p><div role=textbox contenteditable=true></div>
-  <button data-icon="send" onclick="document.querySelector('p').className='message-out'; document.querySelector('p').innerHTML+='<i data-icon=msg-check></i>'">Send</button>
+  <div role="button" aria-label="Send 1 selected" onclick="document.querySelector('p').dataset.testid='msg-container'; document.querySelector('p').innerHTML+='<span data-testid=msg-meta><i aria-label=&quot; Read &quot;></i></span>'">Send</div>
   </div>""",
             ),
         )
@@ -154,6 +231,54 @@ def test_whatsapp_fixture():
             lambda: clicks.append(True),
         )
         assert clicks == [True]
-        assert page.get_by_role("textbox").inner_text() == "નમસ્તે પ્રિયા"
+        assert page.get_by_role("textbox").last.inner_text() == "નમસ્તે પ્રિયા"
         assert not delivery.same_number("+1 202 555 0123", "+12025550124")
+        with pytest.raises(ValueError, match="phone number"):
+            client.deliver(
+                "+12025550124", b"", "test", "wrong.pdf", lambda: clicks.append(False)
+            )
+        assert clicks == [True]
+        with pytest.raises(ValueError, match="attachment changed"):
+            client.send_preview("Guest", "absent.pdf", lambda: clicks.append(False))
+        assert clicks == [True]
         browser.close()
+
+
+def test_parallel_senders(tmp_path, monkeypatch):
+    import threading
+
+    opened = threading.Barrier(3, timeout=8)
+    sent = []
+
+    class Linked:
+        def __init__(self, profile):
+            self.profile = profile
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def check_number(self, expected):
+            assert self.profile.parent.name == expected
+
+        def deliver(self, phone, payload, caption, filename, reserve):
+            opened.wait()
+            reserve()
+            sent.append((self.profile.parent.name, phone, caption))
+
+    monkeypatch.setattr(delivery, "WhatsApp", Linked)
+    queues = []
+    for name in ["friends", "dad", "mom"]:
+        home = tmp_path / name
+        home.mkdir()
+        queue = delivery.Queue(home)
+        queue.expected = name
+        queue.start([(name + "-guest", name, lambda: b"pdf")])
+        queues.append(queue)
+    for queue in queues:
+        queue.worker.submit(lambda: None).result(timeout=10)
+        assert queue.state()["today"] == 1
+        queue.close_window()
+    assert sorted(sent) == [(n, n + "-guest", n) for n in ["dad", "friends", "mom"]]
