@@ -1,8 +1,10 @@
 @font-face {
+  font-weight: 100 900;
   font-family: guestSerif;
   src: url(/fonts/notoserifgujarati.ttf);
 }
 @font-face {
+  font-weight: 100 900;
   font-family: guestSans;
   src: url(/fonts/notosansgujarati.ttf);
 }
@@ -563,7 +565,7 @@ dialog::backdrop {
   border-bottom: 1px solid var(--l);
   font-size: 13px;
 }
-.senderbar span {
+.senderbar .activity {
   margin-left: auto;
   color: var(--muted);
   white-space: nowrap;
@@ -602,7 +604,59 @@ dialog::backdrop {
   .senderbar select {
     width: 100%;
   }
-  .senderbar span {
+  .senderbar .activity {
     width: 100%;
   }
+}
+.loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  vertical-align: middle;
+  font-weight: 550;
+}
+.loading i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: turn 0.75s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading i {
+    animation: none;
+  }
+}
+.operation {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  color: white;
+  background: var(--g);
+  padding: 13px 19px;
+  box-shadow: 0 4px 18px #10291f25;
+  border-radius: 10px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.preview-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--g);
+  padding: 12px;
+  text-align: center;
+}
+.page:has(.preview-state) .box {
+  visibility: hidden;
 }

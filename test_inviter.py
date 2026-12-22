@@ -282,3 +282,37 @@ def test_parallel_senders(tmp_path, monkeypatch):
         assert queue.state()["today"] == 1
         queue.close_window()
     assert sorted(sent) == [(n, n + "-guest", n) for n in ["dad", "friends", "mom"]]
+
+
+@pytest.mark.parametrize("font", ["serif", "sans"])
+def test_weighted_pdf_shapes(font):
+    doc = pymupdf.open()
+    doc.new_page(width=350, height=60)
+    data = doc.tobytes()
+    box = Box(
+        id="1",
+        key="name",
+        font=font,
+        align="center",
+        color="#000000",
+        size=26,
+        page=0,
+        x=0,
+        y=0,
+        w=350,
+        h=60,
+    )
+    assert box.weight == 400
+    row = {"name": "શ્રી કૃષ્ણ Shah"}
+
+    def ink(weight):
+        output = build(data, [box.model_copy(update={"weight": weight})], row)
+        with pymupdf.open(stream=output, filetype="pdf") as result:
+            return sum(
+                pixel < 128
+                for pixel in result[0].get_pixmap(colorspace=pymupdf.csGRAY).samples
+            )
+
+    thin, regular, bold, black = map(ink, [100, 400, 700, 900])
+    assert 0 < thin < regular < bold < black
+    assert ink(400) == regular

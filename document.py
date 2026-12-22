@@ -28,6 +28,7 @@ class Box(BaseModel):
     w: float = Field(ge=5)
     h: float = Field(ge=5)
     size: int = Field(ge=6, le=200)
+    weight: int = Field(default=400, ge=100, le=900, multiple_of=100)
     color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
     font: Literal["serif", "sans"]
     align: Literal["left", "center", "right"]
@@ -43,15 +44,19 @@ def dimensions(data):
         return sizes
 
 
-@lru_cache
-def load_font(kind):
+@lru_cache(maxsize=18)
+def load_font(kind, weight):
     path = FONTS / f"noto{kind}gujarati.ttf"
     font = TTFont(path)
-    return hb.Font(hb.Face(path.read_bytes())), font.getGlyphSet(), font.getGlyphOrder()
+    # Use identical variable-font coordinates for shaping and outline drawing.
+    location = {"wght": weight}
+    shaped = hb.Font(hb.Face(path.read_bytes()))
+    shaped.set_variations(location)
+    return shaped, font.getGlyphSet(location=location), font.getGlyphOrder()
 
 
 def place(page, b, value):
-    font, glyphs, order = load_font(b.font)
+    font, glyphs, order = load_font(b.font, b.weight)
     file = BytesIO()
     canvas = Canvas(file, pagesize=(b.w, b.h))
     pen = ReportLabPen(glyphs, canvas.beginPath())

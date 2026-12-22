@@ -39,6 +39,7 @@ type Box = {
   font: string;
   align: "left" | "center" | "right";
   size: number;
+  weight?: number;
   color: string;
   page: number;
 };
@@ -62,6 +63,7 @@ const basic: Box = {
   w: 300,
   h: 50,
   size: 25,
+  weight: 400,
   font: "serif",
   align: "center",
   color: "#8b4835",
@@ -133,12 +135,32 @@ async function request(path: string, data?: unknown, sid = ""): Promise<any> {
 }
 type Sender = { id: string; label: string; phone: string };
 type User = { username: string; senders: Sender[]; cloud: boolean };
+function Loading({ children }: { children: string }) {
+  return (
+    <span className="loading" role="status">
+      <i aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+const weights = [
+  "Thin",
+  "Extra light",
+  "Light",
+  "Regular",
+  "Medium",
+  "Semi-bold",
+  "Bold",
+  "Extra bold",
+  "Black",
+];
 function Account() {
   const [user, login] = useState<User | null>(),
     [current, choose] = useState<Sender>(),
     [error, fail] = useState(""),
     [signup, mode] = useState(false),
     [busy, block] = useState(false),
+    [leaving, leave] = useState(false),
     [initial, load] = useState<Draft>();
   async function switchTo(sender?: Sender) {
     choose(sender);
@@ -186,14 +208,26 @@ function Account() {
   }
   async function logout() {
     try {
+      leave(true);
       await request("logout", {});
       location.reload();
     } catch {
+      leave(false);
       fail("Sign out failed. Please reload.");
     }
   }
-  if (user === undefined || (current && !initial))
-    return <div className="access">Opening Inviter…</div>;
+  if (leaving || user === undefined || (current && !initial))
+    return (
+      <div className="access">
+        <Loading>
+          {leaving
+            ? "Signing out…"
+            : current
+              ? "Loading sender…"
+              : "Opening Inviter…"}
+        </Loading>
+      </div>
+    );
   if (user && current && initial)
     return (
       <App key={current.id} {...{ user, current, switchTo, logout, initial }} />
@@ -232,7 +266,7 @@ function Account() {
             </label>
             <p>Link this phone from the sender panel after adding it.</p>
             <button disabled={busy} className="primary wide">
-              Add sender
+              {busy ? <Loading>Adding sender…</Loading> : "Add sender"}
             </button>
             {user.senders.length > 0 && (
               <button
@@ -278,7 +312,15 @@ function Account() {
               />
             </label>
             <button className="primary wide" disabled={busy}>
-              {signup ? "Create account" : "Sign in"}
+              {busy ? (
+                <Loading>
+                  {signup ? "Creating account…" : "Signing in…"}
+                </Loading>
+              ) : signup ? (
+                "Create account"
+              ) : (
+                "Sign in"
+              )}
             </button>
             <button
               type="button"
@@ -332,8 +374,9 @@ function App({
     [issue, report] = useState(""),
     [phones, numbers] = useState<(string | null)[]>([]),
     [status, update] = useState<Status>(),
-    [busy, wait] = useState(false),
+    [pending, wait] = useState(""),
     [batch, pick] = useState<number[]>([]);
+  const busy = !!pending;
   const pdf = useRef<HTMLInputElement>(null),
     list = useRef<HTMLInputElement>(null),
     canvas = useRef<HTMLDivElement>(null),
@@ -423,20 +466,20 @@ function App({
       URL.revokeObjectURL(url);
     };
   }, [preview, page]);
-  async function run(fn: () => Promise<void>) {
-    wait(true);
+  async function run(label: string, fn: () => Promise<void>) {
+    wait(label);
     warn("");
     try {
       await fn();
     } catch (e) {
       warn(String(e instanceof Error ? e.message : e));
     } finally {
-      wait(false);
+      wait("");
     }
   }
   function upload(file: File | undefined, isPDF: boolean) {
     if (!file) return;
-    run(async () => {
+    run(isPDF ? "Uploading PDF…" : "Importing guests…", async () => {
       if (isPDF) {
         if (file.size > 25000000) throw Error("Choose a PDF up to 25 MB.");
         let result;
@@ -444,6 +487,7 @@ function App({
           chunk = 3000000,
           count = Math.max(1, Math.ceil(file.size / chunk));
         for (let part = 0; part < count; part++) {
+          if (count > 1) wait("Uploading PDF · " + (part + 1) + " of " + count);
           result = await api(
             "upload?transfer=" + transfer + "&part=" + part + "&count=" + count,
             new File([file.slice(part * chunk, (part + 1) * chunk)], file.name),
@@ -519,7 +563,7 @@ function App({
     el.onlostpointercapture = () => (el.onpointermove = null);
   }
   function download(all = false) {
-    run(async () => {
+    run(all ? "Preparing downloads…" : "Generating PDF…", async () => {
       const blob = await api("render", { ...design, rows: all ? rows : [row] });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -532,13 +576,24 @@ function App({
     });
   }
   function action(path: string, data: unknown = {}) {
-    run(async () => {
-      update(await api(path, data));
-      if (path === "start") {
-        pick([]);
-        modal.current?.close();
-      }
-    });
+    run(
+      (
+        {
+          link: "Connecting to WhatsApp…",
+          stop: "Stopping queue…",
+          "close-window": "Closing browser…",
+          resolve: "Updating status…",
+          start: "Preparing invitations…",
+        } as Record<string, string>
+      )[path] || "Working…",
+      async () => {
+        update(await api(path, data));
+        if (path === "start") {
+          pick([]);
+          modal.current?.close();
+        }
+      },
+    );
   }
   function instant(i: number) {
     const number = phones[i];
@@ -564,7 +619,7 @@ function App({
       )
     )
       return;
-    run(async () => {
+    run("Preparing invitation…", async () => {
       const result = queued
         ? await api("expedite", { phone: number, wait_id: status.wait_id })
         : await api("start", {
@@ -694,6 +749,11 @@ function App({
           </button>
         )}
       </header>
+      {pending && (
+        <div className="operation">
+          <Loading>{pending}</Loading>
+        </div>
+      )}
       {notice && (
         <div className="alert" role="alert">
           {notice}
@@ -729,10 +789,18 @@ function App({
           <ScanLine />
           {status?.linked ? "Linked" : status?.qr ? "Scan QR" : "Link WhatsApp"}
         </button>
-        <span title={status?.note}>
-          {status?.running || status?.note?.startsWith("Stopped")
-            ? status.note
-            : saved}
+        <span className="activity" title={status?.note}>
+          {!status ? (
+            <Loading>Checking connection…</Loading>
+          ) : status.running && !status.next && !status.qr ? (
+            <Loading>{status.note}</Loading>
+          ) : status.running || status.note?.startsWith("Stopped") ? (
+            status.note
+          ) : saved === "Saving…" ? (
+            <Loading>Saving…</Loading>
+          ) : (
+            saved
+          )}
         </span>
         <button disabled={saved === "Saving…"} onClick={logout}>
           Sign out · {user.username}
@@ -749,8 +817,12 @@ function App({
               share this code.
             </p>
             <img src={status.qr} alt="WhatsApp linking QR code" />
-            <button className="wide" onClick={() => action("stop")}>
-              Cancel linking
+            <button
+              disabled={busy}
+              className="wide"
+              onClick={() => action("stop")}
+            >
+              {busy ? <Loading>Stopping…</Loading> : "Cancel linking"}
             </button>
           </div>
         </div>
@@ -961,7 +1033,13 @@ function App({
                     alt="Wedding invitation preview"
                   />
                 ) : (
-                  <p>{issue || "Rendering…"}</p>
+                  <div className="preview-state">
+                    {issue ? (
+                      <p role="alert">{issue}</p>
+                    ) : (
+                      <Loading>Rendering preview…</Loading>
+                    )}
+                  </div>
                 )}
                 {!step &&
                   boxes
@@ -980,6 +1058,7 @@ function App({
                           height: (b.h / H) * 100 + "%",
                           fontSize:
                             (Math.min(b.size, b.h / 1.5) / W) * 100 + "cqw",
+                          fontWeight: b.weight ?? 400,
                           fontFamily:
                             b.font === "serif" ? "guestSerif" : "guestSans",
                           color: b.color,
@@ -1148,6 +1227,21 @@ function App({
                         <option value="sans">Noto Sans Gujarati</option>
                       </select>
                     </label>
+                    <label>
+                      Font weight
+                      <select
+                        value={field.weight ?? 400}
+                        onChange={(e) =>
+                          change(field.id, { weight: Number(e.target.value) })
+                        }
+                      >
+                        {weights.map((text, i) => (
+                          <option key={text} value={(i + 1) * 100}>
+                            {text} · {(i + 1) * 100}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <div className="row">
                       <label>
                         Size (pt)
@@ -1273,7 +1367,9 @@ function App({
                     in batches
                   </p>
                   {status?.running ? (
-                    <button onClick={() => action("stop")}>Stop queue</button>
+                    <button disabled={busy} onClick={() => action("stop")}>
+                      Stop queue
+                    </button>
                   ) : (
                     <button
                       className="primary wide"
@@ -1336,7 +1432,9 @@ function App({
         ))}
         {notice && <p role="alert">{notice}</p>}
         <div className="row">
-          <button onClick={() => modal.current?.close()}>Cancel</button>
+          <button disabled={busy} onClick={() => modal.current?.close()}>
+            Cancel
+          </button>
           <button
             className="primary"
             disabled={busy || status?.running}
@@ -1350,7 +1448,7 @@ function App({
               })
             }
           >
-            Approve & send
+            {pending ? <Loading>{pending}</Loading> : "Approve & send"}
           </button>
         </div>
       </dialog>
