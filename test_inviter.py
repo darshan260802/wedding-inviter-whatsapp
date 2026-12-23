@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -13,7 +14,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Locator, sync_playwright
 
 import delivery
 from document import Box, build
@@ -613,9 +614,39 @@ def test_confirmation_ignores_earlier_copy(ids):
         browser.close()
 
 
-def test_parallel_senders(tmp_path, monkeypatch):
-    import threading
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+def test_link_survives_qr_disappearing(monkeypatch):
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        page.set_content('<canvas aria-label="QR code" width=80 height=80></canvas>')
+        capture = Locator.screenshot
 
+        def scanned_during_capture(qr, **options):
+            page.evaluate("""() => {
+              document.body.textContent = 'Loading your chats';
+              setTimeout(() => {
+                document.body.innerHTML = '<div id="pane-side">Chats</div>'}, 2500);
+            }""")
+            return capture(qr, **options)
+
+        monkeypatch.setattr(Locator, "screenshot", scanned_during_capture)
+        client = delivery.WhatsApp(None)
+        client.page = page
+        client.qr_wait = 500
+        checked, shown, stages = [], [], []
+        client.progress = stages.append
+        monkeypatch.setattr(client, "check_number", checked.append)
+        client.link("+12025550123", shown.append, threading.Event())
+        assert checked == ["+12025550123"] and shown[-1] is None
+        assert "Waiting for WhatsApp to load your chats" in stages
+        browser.close()
+
+
+def test_parallel_senders(tmp_path, monkeypatch):
     opened = threading.Barrier(3, timeout=8)
     sent = []
 

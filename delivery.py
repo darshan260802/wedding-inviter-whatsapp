@@ -69,6 +69,7 @@ class WhatsApp:
     url = "https://web.whatsapp.com/"
     menu_wait = 4000
     verify_wait = 10
+    qr_wait = 4000
 
     def __init__(self, profile):
         self.profile = profile
@@ -143,17 +144,33 @@ class WhatsApp:
 
     def link(self, expected, report, cancel):
         page = self.page
-        deadline = time.monotonic() + 180
+        started = time.monotonic()
+        last_seen = None
         try:
             while not page.locator("#pane-side").is_visible():
-                if cancel.is_set() or time.monotonic() > deadline:
-                    raise ValueError("Link expired. Request another QR code.")
+                if cancel.is_set():
+                    raise ValueError("Linking stopped.")
                 qr = page.locator(
                     '[data-testid="link-device-qr-code"] canvas,canvas[aria-label*="QR" i]'
                 ).first
                 if qr.is_visible():
-                    image = qr.screenshot(timeout=4000)
-                    report("data:image/png;base64," + base64.b64encode(image).decode())
+                    if time.monotonic() - started > 180:
+                        raise ValueError("Link expired. Request another QR code.")
+                    last_seen = time.monotonic()
+                    # A scan removes the code, sometimes while it is being captured.
+                    with suppress(BrowserError):
+                        image = qr.screenshot(timeout=self.qr_wait)
+                        report(
+                            "data:image/png;base64," + base64.b64encode(image).decode()
+                        )
+                else:
+                    if time.monotonic() - (last_seen or started) > 180:
+                        raise ValueError(
+                            "WhatsApp took too long to load. Choose Link WhatsApp again."
+                        )
+                    if last_seen:
+                        report(None)
+                        self.progress("Waiting for WhatsApp to load your chats")
                 page.wait_for_timeout(1500)
         finally:
             report(None)
