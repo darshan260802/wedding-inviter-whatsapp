@@ -4,7 +4,7 @@
       "root": ".",
       "entrypoint": "Dockerfile",
       "instances": {
-        "bom1": 1
+        "bom1": 0
       },
       "resources": {
         "requests": {

@@ -74,6 +74,7 @@ class WhatsApp:
 
     def __init__(self, profile):
         self.profile = profile
+        self.checked = None
         self.progress = lambda stage: None
 
     def install_handlers(self):
@@ -118,6 +119,11 @@ class WhatsApp:
             "PLAYWRIGHT_BROWSERS_PATH",
             str(Path(__file__).resolve().parent / ".inviter" / "browsers"),
         )
+        if os.getenv("SUPABASE_URL"):
+            # A stopped container leaves Chromium's lock behind. The hosted worker
+            # is the only user of this profile, so the lock is always stale here.
+            for lock in Path(self.profile).glob("Singleton*"):
+                lock.unlink(missing_ok=True)
         self.driver = sync_playwright().start()
         try:
             self.browser = self.driver.chromium.launch_persistent_context(
@@ -145,6 +151,7 @@ class WhatsApp:
 
     def link(self, expected, report, cancel):
         page = self.page
+        self.checked = None
         started = time.monotonic()
         last_seen = None
         try:
@@ -181,6 +188,11 @@ class WhatsApp:
         # WhatsApp marks a chat "(You)" only when it belongs to the linked account.
         # Opening it by number avoids menus that announcements can cover.
         self.progress("Checking sender number")
+        # Reloading WhatsApp is heavy. The account can only change after a logout,
+        # which hides the chat list, so one check per login is enough.
+        if self.checked == expected and self.page.locator("#pane-side").is_visible():
+            return
+        self.checked = None
         self.goto_chat(expected)
         try:
             self.page.locator('#main header [data-testid="you-label"]').wait_for(
@@ -191,6 +203,7 @@ class WhatsApp:
             raise ValueError(
                 "The linked phone does not match this sender. Unlink the device on your phone, then link the correct number."
             ) from None
+        self.checked = expected
 
     def identity(self):
         header = self.page.locator("#main header")

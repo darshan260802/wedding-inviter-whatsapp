@@ -43,6 +43,52 @@ def test_data():
         parse_table(b"Name,Name\nA,B", False)
 
 
+def test_worker_logs_stalls(monkeypatch, capfd):
+    import dispatch
+
+    class Stop(BaseException):
+        pass
+
+    commands = iter([{"sid": "s", "op": "stop", "data": {}}, None])
+    monkeypatch.setattr(
+        storage, "get", lambda key, *_: next(commands) if key == "cmd" else {}
+    )
+    monkeypatch.setattr(storage, "put", lambda *_: True)
+    monkeypatch.setattr(storage, "delete", lambda *_: None)
+    monkeypatch.setattr(dispatch, "operate", lambda *_: None)
+    armed = []
+    monkeypatch.setattr(
+        dispatch.faulthandler,
+        "dump_traceback_later",
+        lambda seconds, repeat: armed.append(seconds),
+    )
+
+    def sleep(_):
+        if len(armed) == 2:
+            raise Stop
+
+    monkeypatch.setattr(dispatch.time, "sleep", sleep)
+    with pytest.raises(Stop):
+        dispatch.worker()
+    assert armed == [60, 60]
+    assert "Request stop memory" in capfd.readouterr().out
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
+)
+def test_stale_profile_lock(tmp_path, monkeypatch):
+    # Left by a container with another hostname, which Chromium refuses to open.
+    monkeypatch.setenv("SUPABASE_URL", "https://storage.test")
+    monkeypatch.setenv("INVITER_HEADLESS", "1")
+    monkeypatch.setattr(delivery.WhatsApp, "url", "about:blank")
+    profile = tmp_path / "whatsapp"
+    profile.mkdir()
+    (profile / "SingletonLock").symlink_to("old-container-7")
+    with delivery.WhatsApp(profile) as client:
+        assert client.alive()
+
+
 def test_file_names():
     row = {"Name": "શ્રી પટેલ", "Odd": "../A/B: C\n"}
     assert (
@@ -339,6 +385,7 @@ def test_sender_check():
     # An announcement covers the page, and the self-chat stays open between checks.
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
     body = """<header><button aria-label="New chat">New</button></header>
+      <div id="pane-side">Chats</div>
       <div style="position:fixed;inset:0;background:white">Calling is now available</div>
       <div id="main"><header><span data-testid="conversation-info-header-chat-title">Me</span>%s
       </header><footer>Type a message</footer></div>"""
@@ -366,7 +413,13 @@ def test_sender_check():
         client.you_wait = 1000
         page.goto(client.url)
         client.check_number(own)
+        loads = []
+        page.on("load", loads.append)
         client.check_number(own)
+        assert not loads  # Already checked in this login, so no heavy reload.
+        page.evaluate("document.querySelector('#pane-side').remove()")
+        client.check_number(own)
+        assert loads
         with pytest.raises(ValueError, match="does not match"):
             client.check_number("+12025550124")
         browser.close()

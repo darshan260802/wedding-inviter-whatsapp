@@ -1,3 +1,4 @@
+import faulthandler
 import re
 import secrets
 import threading
@@ -5,6 +6,7 @@ import time
 from contextlib import closing
 from datetime import date
 from functools import partial
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -19,8 +21,6 @@ lock = threading.Lock()
 
 def read_pdf(uid, doc):
     if doc == "sample":
-        from pathlib import Path
-
         return (Path(__file__).parent / "sample.pdf").read_bytes()
     if not re.fullmatch("[0-9a-f]{32}", doc):
         raise HTTPException(422, "Invalid document")
@@ -203,18 +203,50 @@ def dispatch(sender, op, data=None):
     return {**status, "running": True, "note": "Waiting for worker…"}
 
 
+def memory():
+    """Container memory in MB as used/limit, for logs."""
+    for used, limit in (
+        ("memory.current", "memory.max"),
+        ("memory/memory.usage_in_bytes", "memory/memory.limit_in_bytes"),
+    ):
+        try:
+            root = Path("/sys/fs/cgroup")
+            now, top = (root / used).read_text(), (root / limit).read_text().strip()
+            top = f"{int(top) >> 20}" if top.isdigit() else top
+            return f"{int(now) >> 20}/{top} MB"
+        except (OSError, ValueError):
+            continue
+    try:
+        info = dict(
+            line.split(":", 1)
+            for line in Path("/proc/meminfo").read_text().splitlines()
+        )
+        total, free = (
+            int(info[k].split()[0]) >> 10 for k in ("MemTotal", "MemAvailable")
+        )
+        return f"{total - free}/{total} MB"
+    except (OSError, KeyError, ValueError):
+        return "unknown"
+
+
 def worker():
     instance = secrets.token_hex(10)
     last = {}
-    heartbeat = 0
+    heartbeat = reported = 0
     while True:
         try:
+            # If one pass takes over a minute, log where every thread is stuck.
+            faulthandler.dump_traceback_later(60, repeat=True)
+            if queues and time.time() - reported > 60:
+                print("Memory", memory(), flush=True)
+                reported = time.time()
             if time.time() - heartbeat > 10:
                 db.put("worker/alive", instance, 45)
                 heartbeat = time.time()
             cmd = db.get("cmd")
             if cmd:
                 sid = cmd["sid"]
+                print("Request", cmd["op"], "memory", memory(), flush=True)
                 try:
                     operate(db.get("sender/" + sid), cmd["op"], cmd["data"])
                 except Exception as exc:  # noqa: BLE001 - isolate failed commands from other senders
