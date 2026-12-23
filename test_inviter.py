@@ -335,23 +335,38 @@ def test_whatsapp_fixture():
 @pytest.mark.skipif(
     not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
 )
-def test_sender_check_repeats():
-    # Linking leaves the self-chat open, and its header repeats "Message yourself".
+def test_sender_check():
+    # An announcement covers the page, and the self-chat stays open between checks.
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
+    body = """<header><button aria-label="New chat">New</button></header>
+      <div style="position:fixed;inset:0;background:white">Calling is now available</div>
+      <div id="main"><header><span data-testid="conversation-info-header-chat-title">Me</span>%s
+      </header><footer>Type a message</footer></div>"""
+    own = "+12025550123"
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chromium")
         page = browser.new_page()
         page.set_default_timeout(2500)
-        page.set_content("""
-  <header><button aria-label="New chat" onclick="drawer.hidden=false">New</button></header>
-  <div id="drawer" hidden><div onclick="drawer.hidden=true;main.hidden=false">Message yourself</div></div>
-  <div id="main" hidden><header><span data-testid="conversation-info-header-chat-title">+1 202 555 0123</span>
-  <span data-testid="you-label">(You)</span><span>Message yourself</span></header>
-  <footer><div contenteditable=true aria-label="Type a message to +1 202 555 0123"></div></footer></div>""")
+        # Only the linked account's own chat carries the "(You)" label.
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body=body
+                % (
+                    '<span data-testid="you-label">(You)</span>'
+                    if route.request.url.endswith("phone=" + own[1:])
+                    else ""
+                ),
+            ),
+        )
         client = delivery.WhatsApp(None)
         client.page = page
-        client.check_number("+12025550123")
-        client.check_number("+12025550123")
+        client.url = "https://fixture.invalid/"
+        client.you_wait = 1000
+        page.goto(client.url)
+        client.check_number(own)
+        client.check_number(own)
         with pytest.raises(ValueError, match="does not match"):
             client.check_number("+12025550124")
         browser.close()
@@ -431,7 +446,7 @@ def test_snapshot():
 @pytest.mark.skipif(
     not os.getenv("TEST_BROWSER"), reason="Requires a local Chromium process"
 )
-@pytest.mark.parametrize("problem", ["ignored", "closes", "never"])
+@pytest.mark.parametrize("problem", ["ignored", "closes", "covered", "never"])
 def test_attach_menu_retries(problem):
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(Path(".inviter/browsers").resolve())
     with sync_playwright() as pw:
@@ -455,6 +470,12 @@ def test_attach_menu_retries(problem):
         client = delivery.WhatsApp(None)
         client.page = page
         client.menu_wait = 400
+        if problem == "covered":
+            page.evaluate("""() => { const d = document.createElement('div');
+              d.style = 'position:fixed;top:0;left:0;right:0;height:100px';
+              document.body.append(d); const m = document.createElement('style');
+              m.textContent = '[role=menu]{position:fixed;top:150px}';
+              document.body.append(m); }""")
         file = {"name": "a.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-"}
         if problem == "never":
             with pytest.raises(delivery.BrowserError):

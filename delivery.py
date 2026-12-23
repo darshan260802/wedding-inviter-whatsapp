@@ -70,6 +70,7 @@ class WhatsApp:
     menu_wait = 4000
     verify_wait = 10
     qr_wait = 4000
+    you_wait = 15000
 
     def __init__(self, profile):
         self.profile = profile
@@ -177,25 +178,19 @@ class WhatsApp:
         self.check_number(expected)
 
     def check_number(self, expected):
-        p = self.page
-        p.locator('header [aria-label="New chat"]').first.click()
-        # An open self-chat repeats this text in its own header, so skip #main.
-        p.get_by_text("Message yourself", exact=True).and_(
-            p.locator(":not(#main *)")
-        ).click()
-        p.locator('#main header [data-testid="you-label"]').wait_for()
-        label = (
-            p.locator(
-                "#main footer [contenteditable=true][aria-label]"
-            ).first.get_attribute("aria-label")
-            or ""
-        )
-        if not same_number(
-            label.removeprefix("Type a message to "), expected
-        ) and not same_number(self.identity(), expected):
+        # WhatsApp marks a chat "(You)" only when it belongs to the linked account.
+        # Opening it by number avoids menus that announcements can cover.
+        self.progress("Checking sender number")
+        self.goto_chat(expected)
+        try:
+            self.page.locator('#main header [data-testid="you-label"]').wait_for(
+                timeout=self.you_wait
+            )
+        except BrowserTimeout:
+            print("No (You) label. On screen:", self.snapshot(), flush=True)
             raise ValueError(
                 "The linked phone does not match this sender. Unlink the device on your phone, then link the correct number."
-            )
+            ) from None
 
     def identity(self):
         header = self.page.locator("#main header")
@@ -269,12 +264,12 @@ class WhatsApp:
         attempts = 5
         for attempt in range(1, attempts + 1):
             self.progress("Opening the Document menu")
-            if attempt % 2:
-                button.click()
-            else:
-                button.press("Enter")
-            self.progress("Choosing Document from the menu")
             try:
+                if attempt % 2:
+                    button.click(timeout=self.menu_wait)
+                else:
+                    button.press("Enter", timeout=self.menu_wait)
+                self.progress("Choosing Document from the menu")
                 document.or_(choice).first.wait_for(
                     state="attached", timeout=self.menu_wait
                 )
@@ -291,10 +286,9 @@ class WhatsApp:
         self.progress("Attaching the invitation PDF")
         upload(file)
 
-    def open_chat(self, phone):
-        """Open the chat by number, so the guest need not be a saved contact."""
+    def goto_chat(self, phone):
+        """Open a chat by number, so the guest need not be a saved contact."""
         p = self.page
-        self.progress("Opening the WhatsApp chat")
         p.goto(
             self.url + "send?phone=" + phone[1:],
             wait_until="domcontentloaded",
@@ -311,6 +305,10 @@ class WhatsApp:
             raise ValueError(
                 f"Nothing was sent. {phone} isn’t on WhatsApp. Check the number or remove this guest."
             )
+
+    def open_chat(self, phone):
+        self.progress("Opening the WhatsApp chat")
+        self.goto_chat(phone)
         self.progress("Verifying the recipient")
         return self.verify(phone)
 
