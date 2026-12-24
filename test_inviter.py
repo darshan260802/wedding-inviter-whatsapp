@@ -43,6 +43,19 @@ def test_data():
         parse_table(b"Name,Name\nA,B", False)
 
 
+def test_encoded_fields():
+    row = {"phone": "9876543210", "નામ": "પ્રિયા", "Phone (IN)": "12", "Blank": " "}
+    assert personalize("x?p={{btoa(phone)}}", row) == "x?p=OTg3NjU0MzIxMA"
+    assert personalize("{{phone}} {{btoa(phone)}}", row) == "9876543210 OTg3NjU0MzIxMA"
+    assert personalize("{{btoa(નામ)}}", row) == "4Kqq4KuN4Kqw4Kq/4Kqv4Kq+"
+    assert personalize("{{btoa(Phone (IN))}}", row) == "MTI"
+    # A column whose heading looks like the function keeps its own value.
+    assert personalize("{{btoa(phone)}}", {**row, "btoa(phone)": "own"}) == "own"
+    for key in ["Missing", "Blank"]:
+        with pytest.raises(ValueError, match=f"Missing message field {key}"):
+            personalize("{{btoa(" + key + ")}}", row)
+
+
 def test_worker_logs_stalls(monkeypatch, capfd):
     import dispatch
 

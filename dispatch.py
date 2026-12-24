@@ -1,3 +1,4 @@
+import base64
 import faulthandler
 import re
 import secrets
@@ -33,8 +34,14 @@ def read_pdf(uid, doc):
 def personalize(message, row):
     def replace(m):
         key = m[1]
+        # {{btoa(column)}} is the column as Base64 without the trailing "=".
+        encoded = None if key in row else re.fullmatch(r"btoa\((.+)\)", key, re.DOTALL)
+        if encoded:
+            key = encoded[1]
         if not row.get(key, "").strip():
             raise ValueError(f"Missing message field {key}.")
+        if encoded:
+            return base64.b64encode(row[key].encode()).decode().rstrip("=")
         return row[key]
 
     if re.search(r"[{}]", re.sub(r"\{\{([^{}]+)\}\}", "", message)):

@@ -104,6 +104,22 @@ type Status = {
 };
 const clamp = (x: number, max: number, min = 0) =>
   Math.max(min, Math.min(x, max));
+// Mirrors personalize in dispatch.py: {{column}} or {{btoa(column)}}.
+const parseField = (token: string, row: Row) => {
+  const call = Object.hasOwn(row, token) ? null : /^btoa\((.+)\)$/s.exec(token);
+  return { key: call ? call[1] : token, encoded: !!call };
+};
+// Base64 of the UTF-8 text, since btoa alone rejects Gujarati, without "=".
+const encode = (value: string) =>
+  btoa(
+    Array.from(new TextEncoder().encode(value), (b) =>
+      String.fromCharCode(b),
+    ).join(""),
+  ).replace(/=+$/, "");
+const renameField = (template: string, from: string, to: string) =>
+  template
+    .replaceAll("{{" + from + "}}", () => "{{" + to + "}}")
+    .replaceAll("{{btoa(" + from + ")}}", () => "{{btoa(" + to + ")}}");
 async function request(path: string, data?: unknown, sid = ""): Promise<any> {
   const file = data instanceof File;
   const r = await fetch("/api/" + path, {
@@ -398,7 +414,12 @@ function App({
   const label = (i: number) => rows[i][name] || "Guest " + (i + 1);
   const filename = draft.filename ?? "Invitation_{{" + name + "}}";
   const fill = (template: string, i: number) =>
-    template.replace(/{{([^{}]+)}}/g, (_, key) => rows[i][key] || "⚠ " + key);
+    template.replace(/{{([^{}]+)}}/g, (_, token) => {
+      const { key, encoded } = parseField(token, rows[i]),
+        value = rows[i][key];
+      if (!value) return "⚠ " + key;
+      return encoded ? encode(value) : value;
+    });
   const caption = (i: number) => fill(message, i);
   // Mirrors file_name in dispatch.py, which names the file that is sent.
   const pdfName = (i: number) =>
@@ -536,14 +557,8 @@ function App({
           boxes: boxes
             .map((b) => (b.key === name ? { ...b, key: n } : b))
             .filter((b) => cols.includes(b.key)),
-          message: message.replaceAll(
-            "{{" + name + "}}",
-            () => "{{" + n + "}}",
-          ),
-          filename: filename.replaceAll(
-            "{{" + name + "}}",
-            () => "{{" + n + "}}",
-          ),
+          message: renameField(message, name, n),
+          filename: renameField(filename, name, n),
         });
       }
       tab(0);
@@ -672,9 +687,10 @@ function App({
     if (
       !rows[i][name] ||
       boxes.some((b) => !rows[i][b.key]) ||
-      Array.from((message + filename).matchAll(/{{([^{}]+)}}/g)).some(
-        (m) => !Object.hasOwn(rows[i], m[1]) || !rows[i][m[1]],
-      )
+      Array.from((message + filename).matchAll(/{{([^{}]+)}}/g)).some((m) => {
+        const { key } = parseField(m[1], rows[i]);
+        return !Object.hasOwn(rows[i], key) || !rows[i][key];
+      })
     )
       return "Missing data";
     return "";

@@ -79,6 +79,13 @@ test("design, import, preview and review without sending", async ({ page }) => {
   await page.getByText("Write message").click();
   await page.locator("textarea").fill("નમસ્તે {{Guest}}");
   await expect(page.locator(".bubble")).toContainText("નમસ્તે પ્રિયા");
+  await page.locator("textarea").fill("{{btoa(Mobile)}} {{btoa(Guest)}}");
+  await expect(page.locator(".bubble")).toContainText(
+    "KzEyMDI1NTUwMTIz 4Kqq4KuN4Kqw4Kq/4Kqv4Kq+",
+  );
+  await page.locator("textarea").fill("{{btoa(Nope)}}");
+  await expect(page.locator(".bubble")).toContainText("⚠ Nope");
+  await page.locator("textarea").fill("નમસ્તે {{Guest}}");
   const pdfName = page.getByLabel("PDF name");
   await expect(pdfName).toHaveValue("Invitation_{{Guest}}");
   await pdfName.fill("Darshita_Pranshav_");
@@ -92,6 +99,7 @@ test("design, import, preview and review without sending", async ({ page }) => {
   await page.locator(".bubble button").click();
   expect((await one).suggestedFilename()).toBe("Darshita_Pranshav_પ્રિયા.pdf");
   await page.screenshot({ path: "test-results/message.png" });
+  await page.locator("textarea").fill("નમસ્તે {{Guest}} {{btoa(Mobile)}}");
   await page.locator("nav button").last().click();
   await expect(page.getByText("Duplicate")).toBeVisible();
   await expect(page.getByText("Invalid phone")).toBeVisible();
