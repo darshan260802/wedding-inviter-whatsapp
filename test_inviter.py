@@ -268,6 +268,41 @@ def test_large_pdf(monkeypatch):
     assert res.status_code == 503 and "Couldn't save" in res.json()["detail"]
 
 
+def test_slow_storage_is_retried(monkeypatch):
+    replies = []
+
+    def answer(request):
+        reply = replies.pop(0)
+        if reply == "dropped":
+            raise httpx.RemoteProtocolError("dropped")
+        return httpx.Response(reply, json="ok" if reply == 200 else {"code": "57014"})
+
+    fake = httpx.Client(
+        base_url="https://storage.test", transport=httpx.MockTransport(answer)
+    )
+    for name, value in {
+        "cloud": True,
+        "client": fake,
+        "secret": "s",
+        "store_function": "f",
+    }.items():
+        monkeypatch.setattr(storage, name, value, raising=False)
+    monkeypatch.setattr(storage.time, "sleep", lambda _: None)
+    replies[:] = [500, "dropped", 200]
+    assert storage.rpc("put", "k", "v") == "ok" and not replies
+    # Give up after three tries. Never repeat a refusal or a run-once request.
+    for op, given, used in [
+        ("put", [500] * 4, 3),
+        ("put", [401] * 4, 1),
+        ("create", [500] * 4, 1),
+        ("take", ["dropped"] * 4, 1),
+    ]:
+        replies[:] = given
+        with pytest.raises(httpx.HTTPError):
+            storage.rpc(op, "k", "v")
+        assert len(given) - len(replies) == used
+
+
 def test_queue(tmp_path, monkeypatch):
     q = delivery.Queue(tmp_path)
 

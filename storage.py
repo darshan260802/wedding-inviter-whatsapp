@@ -42,17 +42,37 @@ else:
 
 def rpc(op, key="", value=None, ttl=None):
     if cloud:
-        res = client.post(
-            f"/rest/v1/rpc/{store_function}",
-            json={"token": secret, "op": op, "item": key, "payload": value, "ttl": ttl},
-        )
-        if res.is_error:
+        # Repeating these is harmless. "create" and "take" must run only once.
+        tries = 3 if op in ("put", "read", "delete") else 1
+        for attempt in range(1, tries + 1):
             try:
-                reason = res.json()
-                reason = f"{reason.get('code')} {reason.get('message')}"
-            except (ValueError, AttributeError):
-                reason = "no details"
-            print(f"Storage {op} failed: {res.status_code} {reason}", flush=True)
+                res = client.post(
+                    f"/rest/v1/rpc/{store_function}",
+                    json={
+                        "token": secret,
+                        "op": op,
+                        "item": key,
+                        "payload": value,
+                        "ttl": ttl,
+                    },
+                )
+            except httpx.TransportError as exc:
+                print(f"Storage {op} failed: {type(exc).__name__}", flush=True)
+                if attempt == tries:
+                    raise
+            else:
+                if not res.is_error:
+                    break
+                try:
+                    reason = res.json()
+                    reason = f"{reason.get('code')} {reason.get('message')}"
+                except (ValueError, AttributeError):
+                    reason = "no details"
+                print(f"Storage {op} failed: {res.status_code} {reason}", flush=True)
+                if res.status_code < 500:
+                    break
+            if attempt < tries:
+                time.sleep(attempt / 2)
         res.raise_for_status()
         return res.json() if res.content else None
     with closing(sqlite3.connect(home / "app.db", timeout=10)) as db:
