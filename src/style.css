@@ -660,3 +660,31 @@ dialog::backdrop {
 .page:has(.preview-state) .box {
   visibility: hidden;
 }
+dialog.sheet {
+  width: min(820px, 95vw);
+}
+.grid {
+  overflow: auto;
+  max-height: 50dvh;
+  margin-bottom: 12px;
+}
+.grid table {
+  width: 100%;
+  border-spacing: 6px;
+}
+.grid th {
+  position: sticky;
+  top: 0;
+  background: white;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+}
+.grid tbody th {
+  position: static;
+}
+.grid td input {
+  width: 100%;
+  min-width: 140px;
+}

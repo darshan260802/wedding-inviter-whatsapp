@@ -362,6 +362,169 @@ function Account() {
     </div>
   );
 }
+function GuestForm({
+  guest,
+  keys,
+  name,
+  phone,
+  room,
+  check,
+  save,
+  close,
+}: {
+  guest?: Row;
+  keys: string[];
+  name: string;
+  phone: string;
+  room: number;
+  check: (guests: Row[]) => Promise<{ at: number; problem: string } | null>;
+  save: (guests: Row[]) => void;
+  close: () => void;
+}) {
+  const modal = useRef<HTMLDialogElement>(null),
+    form = useRef<HTMLFormElement>(null);
+  const [error, fail] = useState(""),
+    [busy, block] = useState(false),
+    [lines, extend] = useState(guest ? 1 : Math.min(3, room));
+  useEffect(() => modal.current!.showModal(), []);
+  function read(): Row[] {
+    const values = new FormData(form.current!);
+    return Array.from({ length: lines }, (_, n) =>
+      Object.fromEntries(
+        keys.map((k, i) => [k, String(values.get(n + "-" + i)).trim()]),
+      ),
+    );
+  }
+  const filled = (r: Row) => Object.values(r).some(Boolean);
+  // Escape or Cancel must not silently drop a list someone typed in.
+  const leave = () =>
+    !!guest || !read().some(filled) || confirm("Discard these guests?");
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const all = read(),
+      used = all.map((_, n) => n).filter((n) => filled(all[n])),
+      where = (n: number, text: string) =>
+        guest
+          ? text[0].toUpperCase() + text.slice(1)
+          : "Row " + (n + 1) + ": " + text;
+    if (!used.length && !guest) return fail("Fill in at least one guest.");
+    const unnamed = guest
+      ? all[0][name]
+        ? -1
+        : 0
+      : (used.find((n) => !all[n][name]) ?? -1);
+    if (unnamed >= 0) return fail(where(unnamed, "enter a name."));
+    const next = used.map((n) => all[n]);
+    block(true);
+    fail("");
+    try {
+      const found = await check(next);
+      if (!modal.current?.open) return;
+      if (found) fail(where(used[found.at], found.problem));
+      else save(next);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    } finally {
+      block(false);
+    }
+  }
+  const input = (n: number, i: number) => (
+    <input
+      name={n + "-" + i}
+      aria-label={guest ? undefined : keys[i] + ", row " + (n + 1)}
+      defaultValue={guest?.[keys[i]]}
+      readOnly={busy}
+      maxLength={500}
+      autoComplete="off"
+    />
+  );
+  return (
+    <dialog
+      ref={modal}
+      className={guest ? "" : "sheet"}
+      onCancel={(e) => {
+        if (!leave()) e.preventDefault();
+      }}
+      onClose={close}
+    >
+      <form ref={form} onSubmit={submit}>
+        <h2>{guest ? "Edit guest" : "Add guests"}</h2>
+        {guest ? (
+          keys.map((k, i) => (
+            <label key={k}>
+              {k}
+              {input(0, i)}
+            </label>
+          ))
+        ) : (
+          <>
+            <div className="grid">
+              <table>
+                <thead>
+                  <tr>
+                    <th />
+                    {keys.map((k) => (
+                      <th key={k}>{k}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {Array.from({ length: lines }, (_, n) => (
+                    <tr
+                      key={n}
+                      onInput={() => {
+                        if (n === lines - 1 && lines < room) extend(lines + 1);
+                      }}
+                    >
+                      <th>{n + 1}</th>
+                      {keys.map((k, i) => (
+                        <td key={k}>{input(n, i)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <button
+              type="button"
+              disabled={busy || lines >= room}
+              onClick={() => extend(lines + 1)}
+            >
+              <Plus />
+              Add row
+            </button>
+          </>
+        )}
+        <p>
+          {!guest && "Blank rows are skipped. "}India +91 by default. Include +
+          and country code for other numbers.
+        </p>
+        {error && (
+          <p className="failure" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => leave() && modal.current?.close()}
+          >
+            Cancel
+          </button>
+          <button className="primary" disabled={busy}>
+            {busy ? (
+              <Loading>Checking numbers…</Loading>
+            ) : guest ? (
+              "Save guest"
+            ) : (
+              "Save guests"
+            )}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
 function App({
   user,
   current,
@@ -392,7 +555,8 @@ function App({
     [phones, numbers] = useState<(string | null)[]>([]),
     [status, update] = useState<Status>(),
     [pending, wait] = useState(""),
-    [batch, pick] = useState<number[]>([]);
+    [batch, pick] = useState<number[]>([]),
+    [editing, edit] = useState<number | "new">();
   const busy = !!pending;
   const pdf = useRef<HTMLInputElement>(null),
     list = useRef<HTMLInputElement>(null),
@@ -549,6 +713,7 @@ function App({
             cols[0],
           n = cols.find((x) => /name|નામ/i.test(x)) || cols[0];
         choose(0);
+        pick([]);
         patch({
           rows: data,
           example: false,
@@ -564,6 +729,77 @@ function App({
       tab(0);
     });
   }
+  const locked = busy || !!status?.running;
+  async function checkGuests(next: Row[]) {
+    const old = typeof editing === "number" ? rows[editing] : undefined;
+    // An imported number that needs fixing must not block other edits.
+    if (old && old[phone] === next[0][phone]) return null;
+    const others = example ? [] : rows.filter((r) => r !== old),
+      all = [...others, ...next];
+    const found: (string | null)[] = await api(
+      "phones",
+      all.map((r) => r[phone]),
+    );
+    for (let at = 0; at < next.length; at++) {
+      const i = others.length + at,
+        first = found.indexOf(found[i]);
+      if (!found[i]) return { at, problem: "enter a valid phone number." };
+      if (first < i)
+        return {
+          at,
+          problem:
+            (all[first][name] || "Another guest") +
+            " already has this phone number.",
+        };
+    }
+    return null;
+  }
+  function saveGuests(next: Row[]) {
+    // The first real guests replace the samples.
+    const kept = example ? [] : rows;
+    if (editing === "new") choose(kept.length);
+    pick([]);
+    patch({
+      rows:
+        editing === "new"
+          ? [...kept, ...next]
+          : rows.map((r, i) => (i === editing ? next[0] : r)),
+      example: false,
+    });
+    edit(undefined);
+  }
+  function removeGuest(i: number) {
+    if (!confirm("Remove " + label(i) + " from this guest list?")) return;
+    // Clear the selection now, since it refers to guests by position.
+    pick([]);
+    choose(clamp(i < idx ? idx - 1 : idx, rows.length - 2));
+    patch({ rows: rows.filter((_, j) => j !== i) });
+  }
+  const guestActions = (i: number, title: string) =>
+    !example && (
+      <>
+        <button
+          title={"Edit " + title}
+          aria-label={"Edit " + title}
+          disabled={locked}
+          onClick={() => edit(i)}
+        >
+          <PenLine />
+        </button>
+        <button
+          title={
+            rows.length > 1
+              ? "Remove " + title
+              : "Remove " + title + " (keep at least one guest)"
+          }
+          aria-label={"Remove " + title}
+          disabled={locked || rows.length < 2}
+          onClick={() => removeGuest(i)}
+        >
+          <Trash2 />
+        </button>
+      </>
+    );
   function add(key: string, x = W / 2, y = H / 2) {
     if (boxes.length >= 100) return warn("Use up to 100 fields.");
     const w = W * 0.54,
@@ -723,6 +959,7 @@ function App({
       >
         <ChevronRight />
       </button>
+      {guestActions(idx, "guest")}
     </div>
   );
   const tools = (
@@ -905,7 +1142,7 @@ function App({
               {example
                 ? "Sample guests · CSV or Excel supported"
                 : rows.length +
-                  " imported · " +
+                  (rows.length === 1 ? " guest · " : " guests · ") +
                   phones.filter(Boolean).length +
                   " valid numbers"}
             </p>
@@ -926,6 +1163,14 @@ function App({
             >
               <Upload />
               Import guests
+            </button>
+            <button
+              className="wide"
+              disabled={locked || (!example && rows.length >= 2000)}
+              onClick={() => edit("new")}
+            >
+              <Plus />
+              Add guests
             </button>
             {!example && (
               <>
@@ -1234,6 +1479,7 @@ function App({
                     Resolve
                   </button>
                 )}
+                {guestActions(i, label(i))}
               </div>
             ))}
           </article>
@@ -1471,6 +1717,16 @@ function App({
           )}
         </aside>
       </main>
+      {editing !== undefined && (
+        <GuestForm
+          guest={editing === "new" ? undefined : rows[editing]}
+          room={2000 - (example ? 0 : rows.length)}
+          check={checkGuests}
+          save={saveGuests}
+          close={() => edit(undefined)}
+          {...{ keys, name, phone }}
+        />
+      )}
       <dialog ref={modal}>
         <h2>Send {batch.length} invitations?</h2>
         <p>
