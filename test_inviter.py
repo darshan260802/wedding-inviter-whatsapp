@@ -62,7 +62,9 @@ def test_encoded_fields():
 def test_site_runs_without_the_browser_package():
     # The website leaves Playwright out to stay under the hosting size limit.
     code = "import sys; sys.modules['playwright'] = None; import main"
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
     assert done.returncode == 0, done.stderr
 
 
