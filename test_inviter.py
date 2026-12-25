@@ -3,6 +3,8 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 from datetime import date
@@ -55,6 +57,13 @@ def test_encoded_fields():
     for key in ["Missing", "Blank"]:
         with pytest.raises(ValueError, match=f"Missing message field {key}"):
             personalize("{{btoa(" + key + ")}}", row)
+
+
+def test_site_runs_without_the_browser_package():
+    # The website leaves Playwright out to stay under the hosting size limit.
+    code = "import sys; sys.modules['playwright'] = None; import main"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
 
 def test_gujarati_names():

@@ -12,7 +12,6 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import storage as db
-from delivery import Queue
 from document import Box, build
 from guests import phone_number
 
@@ -80,6 +79,9 @@ def prepare(uid, b):
 
 
 def get_queue(sender):
+    # Only the worker sends, so the website can leave Playwright out.
+    from delivery import Queue
+
     sid = sender["id"]
     with lock:
         if sid not in queues:

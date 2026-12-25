@@ -384,7 +384,6 @@ dependencies = [
     { name = "openpyxl" },
     { name = "phonenumbers" },
     { name = "pillow" },
-    { name = "playwright" },
     { name = "pymupdf" },
     { name = "python-multipart" },
     { name = "reportlab" },
@@ -395,8 +394,12 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "httpx" },
+    { name = "playwright" },
     { name = "pytest" },
     { name = "ruff" },
+]
+worker = [
+    { name = "playwright" },
 ]
 
 [package.metadata]
@@ -411,7 +414,6 @@ requires-dist = [
     { name = "openpyxl" },
     { name = "phonenumbers" },
     { name = "pillow" },
-    { name = "playwright", specifier = ">=1.66.1" },
     { name = "pymupdf", specifier = ">=1.26.6,<1.27" },
     { name = "python-multipart" },
     { name = "reportlab" },
@@ -422,9 +424,11 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "httpx" },
+    { name = "playwright", specifier = ">=1.66.1" },
     { name = "pytest" },
     { name = "ruff" },
 ]
+worker = [{ name = "playwright", specifier = ">=1.66.1" }]
 
 [[package]]
 name = "numpy"
