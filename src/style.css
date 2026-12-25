@@ -688,3 +688,7 @@ dialog.sheet {
   width: 100%;
   min-width: 140px;
 }
+.spellings select {
+  margin: 2px 4px 2px 0;
+  padding: 7px;
+}

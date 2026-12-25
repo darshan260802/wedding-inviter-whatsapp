@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -54,6 +55,61 @@ def test_encoded_fields():
     for key in ["Missing", "Blank"]:
         with pytest.raises(ValueError, match=f"Missing message field {key}"):
             personalize("{{btoa(" + key + ")}}", row)
+
+
+def test_gujarati_names():
+    import gujarati
+
+    def spell(name):
+        return gujarati.spell([name])[0]
+
+    def first(name):
+        return "".join(
+            p["options"][0] if p["options"] else p["text"] for p in spell(name)
+        )
+
+    for name, expected in {
+        "Priya Shah": "પ્રિયા શાહ",
+        # The model alone gets these surnames wrong. દોષી means guilty.
+        "AMIT DOSHI": "અમિત દોશી",
+        "Hetal  Mehta": "હેતલ  મહેતા",
+        "Mr. & Mrs. Dave": "શ્રી અને શ્રીમતી દવે",
+        "Dr Rameshbhai K. Patel and family": "ડૉ. રમેશભાઈ કે. પટેલ અને પરિવાર",
+        "Kokilaben (Surat)": "કોકિલાબેન (સુરત)",
+        "Shah-Patel": "શાહ-પટેલ",
+        "પ્રિયા Shah 2": "પ્રિયા શાહ 2",
+        "Zoë": first("Zoe"),
+        "": "",
+    }.items():
+        assert first(name) == expected, name
+    parts = spell("Hansika Doshi")
+    assert [p["text"] for p in parts] == ["Hansika", " ", "Doshi"]
+    assert [p["sure"] for p in parts] == [False, True, True]
+    assert "હંસિકા" in parts[0]["options"] and len(parts[0]["options"]) > 1
+    # Never offer another script or a word with a case ending stuck on.
+    for word in ["Mrs", "Joshi", "Raj", "Nikunj", "Doshi", "Chaudhary"]:
+        for option in spell(word)[0]["options"]:
+            assert re.fullmatch("[\u0a80-\u0aff.]+", option)
+            assert not option.endswith("એ")
+    # Too long to be a word, so leave it for the user.
+    assert gujarati.spell(["Raj", "", "Raj"]) == [spell("Raj"), [], spell("Raj")]
+    assert spell("x" * 60) == [{"text": "x" * 60, "options": [], "sure": False}]
+
+
+def test_gujarati_route():
+    c = TestClient(app, base_url="http://localhost", headers={"x-inviter": "1"})
+    assert c.post("/api/gujarati", json=["Raj"]).status_code == 401
+    c.post(
+        "/api/auth/signup",
+        json={"username": "gujarati", "password": "test-only-password"},
+    )
+    c.headers["x-sender"] = c.post(
+        "/api/senders", json={"label": "Mine", "phone": "+12025550129"}
+    ).json()["id"]
+    res = c.post("/api/gujarati", json=["Raj", "Shah"]).json()
+    assert [r[0]["options"][0] for r in res] == ["રાજ", "શાહ"]
+    assert c.post("/api/gujarati", json=["Raj"] * 201).status_code == 422
+    assert c.post("/api/gujarati", json=["x" * 501]).status_code == 422
 
 
 def test_worker_logs_stalls(monkeypatch, capfd):

@@ -24,6 +24,7 @@ import {
   X,
   Type,
   ScanLine,
+  Languages,
 } from "lucide-react";
 import "@fontsource-variable/dm-sans";
 import "@fontsource-variable/newsreader";
@@ -54,6 +55,8 @@ type Draft = {
   name: string;
   message: string;
   filename?: string;
+  // Corrected Gujarati spellings by lowercase English word.
+  spellings?: Row;
 };
 const basic: Box = {
   id: "first",
@@ -525,6 +528,173 @@ function GuestForm({
     </dialog>
   );
 }
+type Part = { text: string; options: string[]; sure: boolean };
+type Spelling = { name: string; parts: Part[]; first: string; text: string };
+function GujaratiForm({
+  names,
+  known,
+  convert,
+  save,
+  close,
+}: {
+  names: string[];
+  known: Row;
+  convert: (names: string[]) => Promise<Part[][]>;
+  save: (found: Map<string, string>, learned: Row) => void;
+  close: () => void;
+}) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const [list, set] = useState<Spelling[]>(),
+    [error, fail] = useState("");
+  useEffect(() => {
+    let active = true;
+    modal.current!.showModal();
+    (async () => {
+      const done: Spelling[] = [];
+      for (let i = 0; i < names.length; i += 100) {
+        const some = names.slice(i, i + 100);
+        const result = await convert(some);
+        if (!active) return;
+        result.forEach((parts, n) => {
+          for (const part of parts) {
+            const word = part.text.toLowerCase();
+            if (Object.hasOwn(known, word)) {
+              part.options = [...new Set([known[word], ...part.options])];
+              part.sure = true;
+            }
+          }
+          const text = parts.map((p) => p.options[0] ?? p.text).join("");
+          done.push({ name: some[n], parts, first: text, text });
+        });
+      }
+      set(done);
+    })().catch((e) => active && fail(e.message));
+    return () => {
+      active = false;
+    };
+  }, []);
+  const change = (n: number, v: Partial<Spelling>) =>
+    set((prev) => prev!.map((s, i) => (i === n ? { ...s, ...v } : s)));
+  function choose(n: number, at: number, next: string) {
+    const { parts, text } = list![n],
+      [old, ...others] = parts[at].options;
+    const swapped = parts.map((p, i) =>
+      i === at
+        ? { ...p, options: [next, old, ...others.filter((o) => o !== next)] }
+        : p,
+    );
+    change(n, {
+      parts: swapped,
+      // Keep other edits in the box if this word is still there.
+      text: text.includes(old)
+        ? text.replace(old, () => next)
+        : swapped.map((p) => p.options[0] ?? p.text).join(""),
+    });
+  }
+  const leave = () =>
+    !list?.some((s) => s.text !== s.first) ||
+    confirm("Discard these spellings?");
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const learned: Row = {};
+    for (const { name, first, text } of list!) {
+      const [words, before, after] = [name, first, text].map((v) =>
+        v.trim().split(/\s+/),
+      );
+      if (words.length !== after.length || words.length !== before.length)
+        continue;
+      words.forEach((word, i) => {
+        if (/^[a-z]+$/i.test(word) && after[i] !== before[i])
+          learned[word.toLowerCase()] = after[i];
+      });
+    }
+    save(new Map(list!.map((s) => [s.name, s.text.trim()])), learned);
+  }
+  return (
+    <dialog
+      ref={modal}
+      className="sheet"
+      onCancel={(e) => {
+        if (!leave()) e.preventDefault();
+      }}
+      onClose={close}
+    >
+      <form onSubmit={submit}>
+        <h2>Gujarati names</h2>
+        <p>
+          Read every name before saving. The same English spelling can be
+          written in more than one way. Pick another spelling or type your own.
+        </p>
+        {error ? (
+          <p className="failure" role="alert">
+            {error}
+          </p>
+        ) : !list ? (
+          <Loading>Writing names…</Loading>
+        ) : (
+          <div className="grid">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Gujarati</th>
+                  <th>Other spellings</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((s, n) => (
+                  <tr key={s.name}>
+                    <th>{s.name}</th>
+                    <td>
+                      <input
+                        aria-label={"Gujarati for " + s.name}
+                        value={s.text}
+                        maxLength={500}
+                        onChange={(e) => change(n, { text: e.target.value })}
+                      />
+                    </td>
+                    <td className="spellings">
+                      {s.parts.map(
+                        (p, i) =>
+                          p.options.length > 1 && (
+                            <select
+                              key={i}
+                              aria-label={"Spelling of " + p.text}
+                              className={p.sure ? "" : "active"}
+                              value={p.options[0]}
+                              onChange={(e) => choose(n, i, e.target.value)}
+                            >
+                              {[...p.options].sort().map((o) => (
+                                <option key={o}>{o}</option>
+                              ))}
+                            </select>
+                          ),
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {list && (
+          <p>Green words were guessed, so check those most carefully.</p>
+        )}
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => leave() && modal.current?.close()}
+          >
+            Cancel
+          </button>
+          <button className="primary" disabled={!list}>
+            Save names
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
 function App({
   user,
   current,
@@ -556,7 +726,8 @@ function App({
     [status, update] = useState<Status>(),
     [pending, wait] = useState(""),
     [batch, pick] = useState<number[]>([]),
-    [editing, edit] = useState<number | "new">();
+    [editing, edit] = useState<number | "new">(),
+    [spelling, spell] = useState(false);
   const busy = !!pending;
   const pdf = useRef<HTMLInputElement>(null),
     list = useRef<HTMLInputElement>(null),
@@ -757,7 +928,17 @@ function App({
   function saveGuests(next: Row[]) {
     // The first real guests replace the samples.
     const kept = example ? [] : rows;
-    if (editing === "new") choose(kept.length);
+    if (typeof editing === "number") {
+      // A new name must not go out with the old name's Gujarati spelling.
+      const old = rows[editing],
+        [guest] = next;
+      if (
+        old[native] &&
+        old[native] === guest[native] &&
+        old[name] !== guest[name]
+      )
+        next = [{ ...guest, [native]: "" }];
+    } else choose(kept.length);
     pick([]);
     patch({
       rows:
@@ -767,6 +948,25 @@ function App({
       example: false,
     });
     edit(undefined);
+  }
+  const native = name + " (Gujarati)";
+  // Guests with a name but no Gujarati spelling yet.
+  const unwritten =
+    example || name.endsWith(" (Gujarati)")
+      ? []
+      : [...new Set(rows.filter((r) => !r[native]).map((r) => r[name]))].filter(
+          Boolean,
+        );
+  function saveNames(found: Map<string, string>, learned: Row) {
+    pick([]);
+    patch({
+      rows: rows.map((r) => ({
+        ...r,
+        [native]: r[native] || found.get(r[name]) || "",
+      })),
+      spellings: { ...draft.spellings, ...learned },
+    });
+    spell(false);
   }
   function removeGuest(i: number) {
     if (!confirm("Remove " + label(i) + " from this guest list?")) return;
@@ -1171,6 +1371,15 @@ function App({
             >
               <Plus />
               Add guests
+            </button>
+            <button
+              className="wide"
+              disabled={locked || !unwritten.length}
+              title="Write names in Gujarati script in a new column"
+              onClick={() => spell(true)}
+            >
+              <Languages />
+              Gujarati names{unwritten.length > 0 && ` (${unwritten.length})`}
             </button>
             {!example && (
               <>
@@ -1725,6 +1934,15 @@ function App({
           save={saveGuests}
           close={() => edit(undefined)}
           {...{ keys, name, phone }}
+        />
+      )}
+      {spelling && (
+        <GujaratiForm
+          names={unwritten}
+          known={draft.spellings ?? {}}
+          convert={(names) => api("gujarati", names)}
+          save={saveNames}
+          close={() => spell(false)}
         />
       )}
       <dialog ref={modal}>

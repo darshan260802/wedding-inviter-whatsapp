@@ -3,12 +3,13 @@ import re
 import secrets
 from io import BytesIO
 from pathlib import Path
+from typing import Annotated
 from zipfile import ZipFile
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel, StringConstraints
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import storage as db
@@ -16,6 +17,7 @@ from accounts import authenticate, routes, sender
 from dispatch import dispatch, file_name, read_pdf
 from document import Box, build, dimensions
 from guests import parse_table, phone_number
+from gujarati import spell
 
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -133,6 +135,17 @@ async def guests(req: Request, excel: bool = False):
 @app.post("/api/phones")
 def validate(numbers: list[str], region: str = "IN"):
     return [phone_number(x, region or None) for x in numbers]
+
+
+class Names(RootModel):
+    root: list[Annotated[str, StringConstraints(max_length=500)]] = Field(
+        max_length=200
+    )
+
+
+@app.post("/api/gujarati")
+def gujarati(names: Names):
+    return spell(names.root)
 
 
 class Design(BaseModel):
