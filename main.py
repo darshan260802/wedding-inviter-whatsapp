@@ -268,12 +268,7 @@ def expedite(req: Request, request: Expedite):
 
 @app.post("/api/start")
 def start(req: Request, batch: Batch):
-    if (
-        not batch.approved
-        or not batch.boxes
-        or batch.doc == "sample"
-        or len(batch.rows) > 15
-    ):
+    if not batch.approved or batch.doc == "sample" or len(batch.rows) > 15:
         fail("Approve up to 15 guests with your own PDF.")
     return dispatch(sender(req), "start", batch.model_dump())
 

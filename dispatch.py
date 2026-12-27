@@ -32,20 +32,23 @@ def read_pdf(uid, doc):
 
 def personalize(message, row):
     def replace(m):
-        key = m[1]
+        space, key = m.groups()
         # {{btoa(column)}} is the column as Base64 without the trailing "=".
         encoded = None if key in row else re.fullmatch(r"btoa\((.+)\)", key, re.DOTALL)
         if encoded:
             key = encoded[1]
-        if not row.get(key, "").strip():
-            raise ValueError(f"Missing message field {key}.")
+        if key not in row:
+            raise ValueError(f"Unknown message field {key}.")
+        # A blank detail is left out together with the space before it.
+        if not row[key].strip():
+            return ""
         if encoded:
-            return base64.b64encode(row[key].encode()).decode().rstrip("=")
-        return row[key]
+            return space + base64.b64encode(row[key].encode()).decode().rstrip("=")
+        return space + row[key]
 
     if re.search(r"[{}]", re.sub(r"\{\{([^{}]+)\}\}", "", message)):
         raise ValueError("Use {{column}} for each field.")
-    caption = re.sub(r"\{\{([^{}]+)\}\}", replace, message)
+    caption = re.sub(r"( ?)\{\{([^{}]+)\}\}", replace, message)
     if len(caption) > 1000:
         raise ValueError("Shorten the caption to 1,000 characters.")
     return caption

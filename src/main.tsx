@@ -365,6 +365,57 @@ function Account() {
     </div>
   );
 }
+type Incoming = { data: Row[]; merged: Row[]; added: number };
+function ImportChoice({
+  incoming: { data, merged, added },
+  current,
+  append,
+  replace,
+  close,
+}: {
+  incoming: Incoming;
+  current: number;
+  append: () => void;
+  replace: () => void;
+  close: () => void;
+}) {
+  const modal = useRef<HTMLDialogElement>(null);
+  useEffect(() => modal.current!.showModal(), []);
+  const count = (n: number, kind = "") =>
+      n + " " + kind + (n === 1 ? "guest" : "guests"),
+    skipped = data.length - added,
+    full = merged.length > 2000;
+  return (
+    <dialog ref={modal} onClose={close}>
+      <h2>Import {count(data.length)}</h2>
+      <p>
+        {count(added, "new ")}
+        {skipped > 0 && " · " + skipped + " already in your list or repeated"}.
+        Guests are matched by phone number. Adding keeps your current guests
+        exactly as they are.
+      </p>
+      <p>Replacing removes your current list and uses only this file.</p>
+      {full && (
+        <p className="failure" role="alert">
+          A list can hold up to 2,000 guests.
+        </p>
+      )}
+      <button
+        className="primary wide"
+        disabled={!added || full}
+        onClick={append}
+      >
+        {added ? "Add " + count(added, "new ") : "No new guests"}
+      </button>
+      <button className="wide" onClick={replace}>
+        Replace all {count(current)}
+      </button>
+      <button className="wide" onClick={() => modal.current?.close()}>
+        Cancel
+      </button>
+    </dialog>
+  );
+}
 function GuestForm({
   guest,
   keys,
@@ -727,7 +778,8 @@ function App({
     [pending, wait] = useState(""),
     [batch, pick] = useState<number[]>([]),
     [editing, edit] = useState<number | "new">(),
-    [spelling, spell] = useState(false);
+    [spelling, spell] = useState(false),
+    [incoming, receive] = useState<Incoming>();
   const busy = !!pending;
   const pdf = useRef<HTMLInputElement>(null),
     list = useRef<HTMLInputElement>(null),
@@ -749,11 +801,13 @@ function App({
   const label = (i: number) => rows[i][name] || "Guest " + (i + 1);
   const filename = draft.filename ?? "Invitation_{{" + name + "}}";
   const fill = (template: string, i: number) =>
-    template.replace(/{{([^{}]+)}}/g, (_, token) => {
-      const { key, encoded } = parseField(token, rows[i]),
-        value = rows[i][key];
-      if (!value) return "⚠ " + key;
-      return encoded ? encode(value) : value;
+    template.replace(/( ?){{([^{}]+)}}/g, (_, space, token) => {
+      const { key, encoded } = parseField(token, rows[i]);
+      if (!Object.hasOwn(rows[i], key)) return space + "⚠ " + key;
+      const value = rows[i][key];
+      // A blank detail is left out together with the space before it.
+      if (!value.trim()) return key === native ? space + "⚠ " + key : "";
+      return space + (encoded ? encode(value) : value);
     });
   const caption = (i: number) => fill(message, i);
   // Mirrors file_name in dispatch.py, which names the file that is sent.
@@ -877,28 +931,77 @@ function App({
           "import?excel=" + /\.xlsx$/i.test(file.name),
           file,
         );
-        const cols = Object.keys(data[0]),
-          p =
-            cols.find((x) => /phone|mobile|whatsapp|ફોન/i.test(x)) ||
-            cols[1] ||
-            cols[0],
-          n = cols.find((x) => /name|નામ/i.test(x)) || cols[0];
-        choose(0);
-        pick([]);
-        patch({
-          rows: data,
-          example: false,
-          phone: p,
-          name: n,
-          boxes: boxes
-            .map((b) => (b.key === name ? { ...b, key: n } : b))
-            .filter((b) => cols.includes(b.key)),
-          message: renameField(message, name, n),
-          filename: renameField(filename, name, n),
-        });
+        if (example) return replaceGuests(data);
+        receive(await mergeGuests(data));
+        return;
       }
       tab(0);
     });
+  }
+  const detect = (cols: string[]) => ({
+    p:
+      cols.find((x) => /phone|mobile|whatsapp|ફોન/i.test(x)) ||
+      cols[1] ||
+      cols[0],
+    n: cols.find((x) => /name|નામ/i.test(x)) || cols[0],
+  });
+  function replaceGuests(data: Row[]) {
+    const cols = Object.keys(data[0]),
+      { p, n } = detect(cols);
+    choose(0);
+    pick([]);
+    patch({
+      rows: data,
+      example: false,
+      phone: p,
+      name: n,
+      boxes: boxes
+        .map((b) => (b.key === name ? { ...b, key: n } : b))
+        .filter((b) => cols.includes(b.key)),
+      message: renameField(message, name, n),
+      filename: renameField(filename, name, n),
+    });
+    tab(0);
+  }
+  // Adds only guests whose number is not in the list, under its columns.
+  async function mergeGuests(data: Row[]): Promise<Incoming> {
+    const cols = Object.keys(data[0]),
+      found = detect(cols),
+      n = cols.includes(name) ? name : found.n,
+      p = cols.includes(phone) ? phone : found.p;
+    const names = new Map([
+      [n, name],
+      [p, phone],
+    ]);
+    for (const c of cols) {
+      if (names.has(c)) continue;
+      const taken = new Set(names.values()),
+        same = (k: string) => k.toLowerCase() === c.toLowerCase();
+      let to = keys.find((k) => same(k) && !taken.has(k)) ?? c;
+      while (taken.has(to)) to += " 2";
+      names.set(c, to);
+    }
+    const all = [...new Set([...keys, ...names.values()])],
+      blank = Object.fromEntries(all.map((k) => [k, ""]));
+    const list = [
+      ...rows,
+      ...data.map((r) =>
+        Object.fromEntries(cols.map((c) => [names.get(c)!, r[c]])),
+      ),
+    ].map((r): Row => ({ ...blank, ...r }));
+    const valid: (string | null)[] = await api(
+      "phones",
+      list.map((r) => r[phone]),
+    );
+    // Without a valid number, only an identical name and number is a repeat.
+    const seen = new Set<string>();
+    const merged = list.filter((r, i) => {
+      const id = valid[i] ?? JSON.stringify([r[name], r[phone]]),
+        repeat = seen.has(id);
+      seen.add(id);
+      return i < rows.length || !repeat;
+    });
+    return { data, merged, added: merged.length - rows.length };
   }
   const locked = busy || !!status?.running;
   async function checkGuests(next: Row[]) {
@@ -1120,17 +1223,26 @@ function App({
     if (phones.indexOf(p) !== i) return "Duplicate";
     const state = status?.history[p];
     if (state && state !== "cleared") return state;
-    if (
-      !rows[i][name] ||
-      boxes.some((b) => !rows[i][b.key]) ||
-      Array.from((message + filename).matchAll(/{{([^{}]+)}}/g)).some((m) => {
-        const { key } = parseField(m[1], rows[i]);
-        return !Object.hasOwn(rows[i], key) || !rows[i][key];
-      })
-    )
-      return "Missing data";
+    if (!rows[i][name]?.trim()) return "Missing name";
+    const used = [
+      ...boxes.map((b) => b.key),
+      ...Array.from(
+        (message + filename).matchAll(/{{([^{}]+)}}/g),
+        (m) => parseField(m[1], rows[i]).key,
+      ),
+    ];
+    if (used.some((key) => !Object.hasOwn(rows[i], key)))
+      return "Unknown field";
+    // The Gujarati spelling is the guest's name too. Other details may be blank.
+    if (used.includes(native) && !rows[i][native].trim())
+      return "Missing Gujarati name";
     return "";
   }
+  const todo = [
+    !status?.linked && "link WhatsApp",
+    doc === "sample" && "upload your PDF",
+    example && "add your guests",
+  ].filter(Boolean);
   const options = keys.map((k) => <option key={k}>{k}</option>);
   const guest = (
     <div className="row guest">
@@ -1662,7 +1774,7 @@ function App({
                       limit <= 0 ||
                       (status.running
                         ? !Object.hasOwn(status.waiting ?? {}, phones[i]!)
-                        : !status?.linked || doc === "sample" || !boxes.length)
+                        : !status?.linked || doc === "sample")
                     }
                     onClick={() => instant(i)}
                   >
@@ -1887,7 +1999,6 @@ function App({
                       disabled={
                         !status ||
                         !status.linked ||
-                        !boxes.length ||
                         !batch.length ||
                         busy ||
                         example ||
@@ -1899,13 +2010,11 @@ function App({
                       Review {batch.length} selected
                     </button>
                   )}
-                  {(example ||
-                    !status?.linked ||
-                    doc === "sample" ||
-                    !boxes.length) && (
+                  {todo.length > 0 && <p>To send: {todo.join(", ")}.</p>}
+                  {doc !== "sample" && !boxes.length && (
                     <p>
-                      Link WhatsApp, upload your PDF and guest list, and add a
-                      field to send.
+                      This PDF has no fields, so every guest gets the same
+                      pages. Add names in Design if you want them.
                     </p>
                   )}
                 </section>
@@ -1934,6 +2043,23 @@ function App({
           save={saveGuests}
           close={() => edit(undefined)}
           {...{ keys, name, phone }}
+        />
+      )}
+      {incoming && (
+        <ImportChoice
+          incoming={incoming}
+          current={rows.length}
+          append={() => {
+            choose(rows.length);
+            pick([]);
+            patch({ rows: incoming.merged });
+            receive(undefined);
+          }}
+          replace={() => {
+            replaceGuests(incoming.data);
+            receive(undefined);
+          }}
+          close={() => receive(undefined)}
         />
       )}
       {spelling && (

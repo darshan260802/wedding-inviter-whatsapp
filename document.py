@@ -109,10 +109,11 @@ def build(data: bytes, boxes: list[Box], row: dict, preview: int | None = None):
                 or b.y + b.h > page.rect.height + 0.01
             ):
                 raise ValueError("Move fields inside the page.")
-            value = row.get(b.key, "").strip()
-            if not value:
-                raise ValueError(f"Missing value for {b.key}")
-            place(page, b, value)
+            if b.key not in row:
+                raise ValueError(f"Unknown field {b.key}")
+            value = row[b.key].strip()
+            if value:
+                place(page, b, value)
         if preview is not None:
             page = doc[preview]
             return page.get_pixmap(

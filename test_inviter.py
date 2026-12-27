@@ -54,9 +54,11 @@ def test_encoded_fields():
     assert personalize("{{btoa(Phone (IN))}}", row) == "MTI"
     # A column whose heading looks like the function keeps its own value.
     assert personalize("{{btoa(phone)}}", {**row, "btoa(phone)": "own"}) == "own"
-    for key in ["Missing", "Blank"]:
-        with pytest.raises(ValueError, match=f"Missing message field {key}"):
-            personalize("{{btoa(" + key + ")}}", row)
+    with pytest.raises(ValueError, match="Unknown message field Missing"):
+        personalize("{{btoa(Missing)}}", row)
+    # Blank details are left out together with the space before them.
+    assert personalize("Hi {{phone}} {{Blank}}, x", row) == "Hi 9876543210, x"
+    assert personalize("x?p={{btoa(Blank)}}", row) == "x?p="
 
 
 def test_site_runs_without_the_browser_package():
@@ -230,6 +232,35 @@ def test_render():
         build(data, [field], {"name": "X" * 400})
     with pytest.raises(ValueError):
         build(data, [field], {})
+    with pymupdf.open(
+        stream=build(data, [field], {"name": " "}), filetype="pdf"
+    ) as doc:
+        assert min(doc[1].get_pixmap().samples) == 255
+
+
+def test_start_without_fields(monkeypatch):
+    c = TestClient(app, base_url="http://localhost", headers={"x-inviter": "1"})
+    c.post(
+        "/api/auth/signup", json={"username": "plain", "password": "test-only-password"}
+    )
+    c.headers["x-sender"] = c.post(
+        "/api/senders", json={"label": "Mine", "phone": "+12025550123"}
+    ).json()["id"]
+    calls = []
+    monkeypatch.setattr(
+        "main.dispatch", lambda sender, op, data: calls.append(op) or {}
+    )
+    batch = {
+        "doc": "0" * 32,
+        "boxes": [],
+        "rows": [{"Phone": "+12025550124"}],
+        "phone": "Phone",
+        "message": "Hi",
+        "approved": True,
+    }
+    assert c.post("/api/start", json=batch).status_code == 200
+    assert c.post("/api/start", json={**batch, "doc": "sample"}).status_code == 422
+    assert calls == ["start"]
 
 
 def test_guard():
