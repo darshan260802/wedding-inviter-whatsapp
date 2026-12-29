@@ -58,7 +58,7 @@ test("send without PDF fields, allow blanks, append or replace on import", async
   await expect(
     page.getByRole("button", { name: "Send now to Ayushi" }),
   ).toBeEnabled();
-  await page.getByText("Select next 15").click();
+  await page.getByText("Select next 25").click();
   await expect(page.getByText("Review 2 selected")).toBeEnabled();
 
   // A placeholder without a column is a mistake in the message, not a blank.

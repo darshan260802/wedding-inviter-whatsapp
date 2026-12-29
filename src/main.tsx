@@ -1215,7 +1215,7 @@ function App({
       choose(i);
     });
   }
-  const limit = 15 - (status?.today || 0);
+  const limit = 25 - (status?.today || 0);
   function reason(i: number) {
     const p = phones[i];
     if (example) return "Sample";
@@ -1986,7 +1986,7 @@ function App({
                       : ""}
                   </p>
                   <p>
-                    {status?.today || 0} of 15 attempts today · 8–10 min apart
+                    {status?.today || 0} of 25 attempts today · 8–10 min apart
                     in batches
                   </p>
                   {status?.running ? (

@@ -103,7 +103,7 @@ test("design, import, preview and review without sending", async ({ page }) => {
   await page.locator("nav button").last().click();
   await expect(page.getByText("Duplicate")).toBeVisible();
   await expect(page.getByText("Invalid phone")).toBeVisible();
-  await page.getByText("Select next 15").click();
+  await page.getByText("Select next 25").click();
   await page.getByText("Review 2 selected").click();
   await expect(page.locator("dialog")).toContainText("નમસ્તે પ્રિયા");
   await page.getByText("Cancel").click();
