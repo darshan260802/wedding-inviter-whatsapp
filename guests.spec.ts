@@ -114,7 +114,7 @@ test("add, edit and remove guests without a file", async ({ page }) => {
   // Remove the last row while it is selected for sending.
   await page.locator("nav button").last().click();
   const rows = page.locator(".recipient");
-  await page.getByText("Select next 25").click();
+  await page.getByText("Select next 35").click();
   await expect(page.getByText("Review 2 selected")).toBeVisible();
   page.once("dialog", (d) => d.dismiss());
   await page.getByRole("button", { name: "Remove Raj Patel" }).click();

@@ -521,7 +521,7 @@ class Queue:
             state = self.state()
             if self.running:
                 raise ValueError("Queue already running.")
-            if len(jobs) > 25 - state["today"]:
+            if len(jobs) > 35 - state["today"]:
                 raise ValueError("This batch exceeds today's limit.")
             if len({j[0] for j in jobs}) != len(jobs) or any(
                 state["history"].get(j[0]) not in (None, "cleared") for j in jobs
@@ -631,7 +631,7 @@ class Queue:
                     def reserve(phone=phone, filename=filename):
                         nonlocal clicked
                         with self.lock:
-                            if self.cancel.is_set() or self.state()["today"] >= 25:
+                            if self.cancel.is_set() or self.state()["today"] >= 35:
                                 raise ValueError("Stopped before sending.")
                             db.execute(
                                 "INSERT INTO attempts VALUES(?,?,?,?,?)",

@@ -260,9 +260,9 @@ def test_start_without_fields(monkeypatch):
     }
     assert c.post("/api/start", json=batch).status_code == 200
     assert c.post("/api/start", json={**batch, "doc": "sample"}).status_code == 422
-    rows = [{"Phone": f"+120255501{i:02}"} for i in range(26)]
+    rows = [{"Phone": f"+120255501{i:02}"} for i in range(36)]
     assert c.post("/api/start", json={**batch, "rows": rows}).status_code == 422
-    assert c.post("/api/start", json={**batch, "rows": rows[:25]}).status_code == 200
+    assert c.post("/api/start", json={**batch, "rows": rows[:35]}).status_code == 200
     assert calls == ["start", "start"]
 
 
@@ -464,17 +464,17 @@ def test_queue(tmp_path, monkeypatch):
     assert not q.state()["window_open"]
     with pytest.raises(ValueError):
         q.start([job("1")])
-    # Five attempts are used, so 20 of today's 25 remain.
+    # Five attempts are used, so 30 of today's 35 remain.
     assert q.state()["today"] == 5
     with pytest.raises(ValueError, match="today's limit"):
-        q.start([job(str(i)) for i in range(10, 31)])
+        q.start([job(str(i)) for i in range(10, 41)])
     monkeypatch.setattr(q.wake, "wait", lambda seconds: None)
-    q.start([job(str(i)) for i in range(10, 30)])
+    q.start([job(str(i)) for i in range(10, 40)])
     q.worker.submit(lambda: None).result(timeout=30)
-    assert q.state()["today"] == 25
+    assert q.state()["today"] == 35
     # The last check before sending holds even if a batch gets past start().
-    q.run([job("30")])
-    assert q.state()["today"] == 25 and "30" not in q.state()["history"]
+    q.run([job("40")])
+    assert q.state()["today"] == 35 and "40" not in q.state()["history"]
     with sqlite3.connect(q.file) as db:
         db.execute(
             "INSERT INTO attempts VALUES(?,?,?,?,?)",
